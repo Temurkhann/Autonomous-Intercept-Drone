@@ -36,6 +36,8 @@ class UavTopicSubscrib : public rclcpp::Node
 
 
         rclcpp::Publisher<uav_common_msg::msg::RectMsg>::SharedPtr uav_detect_result_publisher_;
+        rclcpp::Publisher<sensor_msgs::msg::Image>::SharedPtr annotated_image_publisher_;  // 仅 headless
+        bool headless_ = false;
         
         
         uav_common_msg::msg::RectMsg pub_uav_result_rect;

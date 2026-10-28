@@ -58,12 +58,19 @@ add_executable(uav_vision_dectect
         src/yolo_detector.cpp
 )
 
+# CUDA / shared provider libraries only exist in the GPU build of ONNX Runtime
+set(ONNXRUNTIME_LIBS ${ONNXRUNTIME_LIB})
+if(ONNXRUNTIME_CUDA_LIB)
+  list(APPEND ONNXRUNTIME_LIBS ${ONNXRUNTIME_CUDA_LIB})
+endif()
+if(ONNXRUNTIME_SHARED_LIB)
+  list(APPEND ONNXRUNTIME_LIBS ${ONNXRUNTIME_SHARED_LIB})
+endif()
+
 target_link_libraries(uav_vision_dectect
         ${OpenCV_LIBS}
         ${OpenMP_CXX_LIBRARIES}
-        ${ONNXRUNTIME_LIB}
-        ${ONNXRUNTIME_CUDA_LIB}
-        ${ONNXRUNTIME_SHARED_LIB}
+        ${ONNXRUNTIME_LIBS}
 )
 
 #添加节点的依赖

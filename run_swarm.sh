@@ -24,16 +24,59 @@ if ! command -v rotatelogs &>/dev/null; then
     exit 1
 fi
 
+# 非交互 shell（如 docker exec）不会加载 ~/.bashrc：按需自行加载 ROS 2
+if ! command -v ros2 &>/dev/null; then
+    source /opt/ros/humble/setup.bash
+fi
+
 # 日志轮转配置：每个日志最大 5MB，保留最近 2 个文件
 LOG_MAX_SIZE="5M"
 LOG_MAX_FILES=2
+
+# 就绪检查：每秒检查一次条件，超时则退出
+# 用法: wait_until <超时秒数> <描述> <命令...>
+wait_until() {
+    local timeout=$1 desc=$2; shift 2
+    local t=0
+    until "$@" >/dev/null 2>&1; do
+        if (( t >= timeout )); then
+            echo "❌ 超时 (${timeout}s): ${desc}"
+            cleanup 1
+        fi
+        sleep 1
+        t=$((t + 1))
+    done
+    echo "   -> ✓ ${desc} (${t}s)"
+}
+
+# 退出时清理所有子进程（Ctrl+C、kill 或就绪检查超时）
+# 用法: cleanup [退出码]
+cleanup() {
+    local rc=${1:-0}
+    echo ""
+    echo "🛑 正在关闭所有进程..."
+    kill ${PID1:-} ${PID2:-} ${PID_AGENT:-} ${PID_BRIDGE:-} 2>/dev/null || true
+    sleep 1
+    killall -9 px4 gz-sim gz-server gz-client MicroXRCEAgent parameter_bridge 2>/dev/null || true
+    pkill -9 -f "gz sim" 2>/dev/null || true   # Gazebo 服务端进程名为 "gz sim ..."，killall 匹配不到
+    echo "✅ 清理完成"
+    exit "${rc}"
+}
+trap cleanup SIGINT SIGTERM
+
+no_stale_processes() {
+    ! pgrep -x px4 && ! pgrep -x MicroXRCEAgent && ! pgrep -f parameter_bridge && ! pgrep -f "gz sim"
+}
+gz_topic_exists()  { gz topic -l | grep -q -- "$1"; }
+ros_topic_exists() { ros2 topic list | grep -qx -- "$1"; }
 
 # -------------------------------------------------------
 # 1. 彻底清理残留进程
 # -------------------------------------------------------
 echo "🧹 正在清理残留进程..."
 killall -9 px4 gz-sim gz-server gz-client MicroXRCEAgent parameter_bridge 2>/dev/null || true
-sleep 2
+pkill -9 -f "gz sim" 2>/dev/null || true   # Gazebo 服务端进程名为 "gz sim ..."，killall 匹配不到
+wait_until 10 "残留进程已退出" no_stale_processes
 
 # 清理旧日志
 if ls *.log 1>/dev/null 2>&1; then
@@ -56,7 +99,7 @@ echo "📡 正在启动 MicroXRCEAgent..."
 MicroXRCEAgent udp4 -p 8888 2>&1 | rotatelogs -n $LOG_MAX_FILES agent.log $LOG_MAX_SIZE &
 PID_AGENT=$!
 echo "   -> Agent PID: $PID_AGENT (日志: agent.log, 最大 ${LOG_MAX_SIZE} x${LOG_MAX_FILES})"
-sleep 2
+wait_until 10 "MicroXRCEAgent 已运行" pgrep -x MicroXRCEAgent
 
 # -------------------------------------------------------
 # 3. 启动第一架无人机 (带深度相机, Instance 1)
@@ -74,8 +117,9 @@ PID1=$!
 echo "   -> Drone 1 PID: $PID1 (日志: drone1.log, 最大 ${LOG_MAX_SIZE} x${LOG_MAX_FILES})"
 
 echo ""
-echo "⏳ 等待 Gazebo 世界加载 (15 秒)..."
-sleep 15
+echo "⏳ 等待 Gazebo 世界加载与相机话题..."
+GZ_CAMERA_TOPIC="/world/grass_world/model/x500_depth_1/link/camera_link/sensor/IMX214/image"
+wait_until 120 "Gazebo 相机话题 ${GZ_CAMERA_TOPIC}" gz_topic_exists "${GZ_CAMERA_TOPIC}"
 
 	# -------------------------------------------------------
 	# 4. 启动 ROS 2 相机桥接 (YAML 内嵌，直接映射到 /camera/image)
@@ -83,9 +127,9 @@ sleep 15
 	echo ""
 	echo "🌉 正在启动 ROS 2 相机桥接..."
 
-	cat > /tmp/camera_bridge.yaml << 'YEOF'
+	cat > /tmp/camera_bridge.yaml << YEOF
 - ros_topic_name: "/camera/image"
-  gz_topic_name: "/world/grass_world/model/x500_depth_1/link/camera_link/sensor/IMX214/image"
+  gz_topic_name: "${GZ_CAMERA_TOPIC}"
   ros_type_name: "sensor_msgs/msg/Image"
   gz_type_name: "gz.msgs.Image"
   direction: GZ_TO_ROS
@@ -96,8 +140,7 @@ YEOF
 	    2>&1 | rotatelogs -n $LOG_MAX_FILES bridge.log $LOG_MAX_SIZE &
 	PID_BRIDGE=$!
 	echo "   -> Bridge PID: $PID_BRIDGE (bridge.log)"
-	echo "   -> /camera/image"
-	sleep 2
+	wait_until 30 "ROS 话题 /camera/image" ros_topic_exists /camera/image
 echo ""
 echo "🚀 正在启动 Drone 2 (gz_x500, Instance 2)..."
 PX4_GZ_STANDALONE=1 \
@@ -108,7 +151,8 @@ PX4_SIM_MODEL=gz_x500 \
     ./build/px4_sitl_default/bin/px4 -i 2 2>&1 | rotatelogs -n $LOG_MAX_FILES drone2.log $LOG_MAX_SIZE &
 PID2=$!
 echo "   -> Drone 2 PID: $PID2 (日志: drone2.log, 最大 ${LOG_MAX_SIZE} x${LOG_MAX_FILES})"
-sleep 3
+wait_until 60 "px4_1 已连接 XRCE Agent" ros_topic_exists /px4_1/fmu/out/vehicle_local_position
+wait_until 60 "px4_2 已连接 XRCE Agent" ros_topic_exists /px4_2/fmu/out/vehicle_local_position
 
 # -------------------------------------------------------
 # 6. 启动摘要
@@ -136,19 +180,6 @@ echo ""
 echo "按 Ctrl+C 关闭所有仿真进程"
 
 # -------------------------------------------------------
-# 7. 退出时清理所有子进程
+# 7. 等待主进程退出（cleanup 见脚本开头）
 # -------------------------------------------------------
-cleanup() {
-    echo ""
-    echo "🛑 正在关闭所有进程..."
-    kill "$PID1" "$PID2" "$PID_AGENT" "$PID_BRIDGE" 2>/dev/null || true
-    sleep 1
-    killall -9 px4 gz-sim gz-server gz-client MicroXRCEAgent parameter_bridge 2>/dev/null || true
-    echo "✅ 清理完成"
-    exit 0
-}
-
-trap cleanup SIGINT SIGTERM
-
-# 等待主进程退出
 wait "$PID1" "$PID2" "$PID_AGENT" "$PID_BRIDGE"

@@ -103,110 +103,134 @@ The following shows the system performance in typical interception tasks, which 
 
 ## Quick Start
 
-### 1. Environment Requirements
-*   **ROS 2 Version**: Humble
-*   **Gazebo**: Gazebo Harmonic (gz-sim 8.12.0)
-*   **PX4 Firmware**: v1.16 (**Micro-XRCE-DDS-Agent** version v2.4.x recommended)
-*   **Dependencies**: OpenCV, onnx, colcon
+### 1. Environment
 
-### 2. Build the Project
+| Component | Version |
+| :--- | :--- |
+| OS | Ubuntu 22.04 (any other host: use Docker, see below) |
+| ROS 2 | Humble |
+| Gazebo | Harmonic (gz-sim 8) + `ros-humble-ros-gzharmonic` |
+| PX4-Autopilot | v1.16.2 (must match the `px4_msgs` submodule, `release/1.16`) |
+| Micro-XRCE-DDS Agent | v2.4.3 |
+| ONNX Runtime | 1.20.1 (CPU, or GPU with CUDA 12 + cuDNN 9) in `/usr/local` |
+
+### 2. Get the code
+
 ```bash
-# Enter the workspace and build
-cd ros2_ws
+git clone --recursive <this repo> ~/ros2_ws/src
+# already cloned without --recursive?  cd ~/ros2_ws/src && git submodule update --init
+```
+
+`px4_msgs` and `px4_ros_com` are submodules. The workspace does not build without them.
+
+### 3a. Fresh machine with Docker (recommended, works on any Linux host)
+
+Full details, including host setup for Docker and the NVIDIA Container Toolkit, are in
+[docs/DOCKER.md](docs/DOCKER.md).
+
+```bash
+cd ~/ros2_ws/src
+docker/dev.sh build --gpu      # or without --gpu for CPU-only ONNX Runtime
+docker/dev.sh up
+docker/dev.sh shell            # every following command runs inside this shell
+```
+
+PX4 v1.16.2 is already built inside the image at `~/PX4-Autopilot`. `grass_world.sdf`
+and `run_swarm.sh` are linked into it automatically.
+
+### 3b. Fresh Ubuntu 22.04 machine without Docker
+
+```bash
+cd ~/ros2_ws/src
+scripts/setup_env.sh            # add --gpu for the CUDA ONNX Runtime; uses sudo
+# one-time: give PX4 the world file and the launcher
+ln -sf ~/ros2_ws/src/assets/gazebo_world/grass_world.sdf ~/PX4-Autopilot/Tools/simulation/gz/worlds/
+ln -sf ~/ros2_ws/src/run_swarm.sh ~/PX4-Autopilot/
+```
+
+### 4. Build
+
+```bash
+cd ~/ros2_ws
+source /opt/ros/humble/setup.bash
 colcon build --symlink-install
 source install/setup.bash
 ```
 
-### 3. Running the Interception Task (Step Sequence)
-Please run each node in a separate terminal in the following order:
+### 5. Run an interception
 
+**Terminal 1: PX4 SITL.** This starts Gazebo, both drones (`px4_1` interceptor with camera,
+`px4_2` target), the XRCE Agent and the camera bridge. It returns control only after every
+part reports ready.
 
-0. **Start the Simulation Environment**:
-   Before starting, copy the simulation resources from this repository to the PX4-Autopilot directory:
+```bash
+cd ~/PX4-Autopilot && ./run_swarm.sh
+```
 
-   ```bash
-   # Step 1: Copy the run_swarm.sh script from this repository to the PX4-Autopilot root directory (if not already copied)
-   cp ros2_ws/src/run_swarm.sh ~/PX4-Autopilot/
+**Terminal 2: target, detector and guidance in one launch.**
 
-   # Step 2: Copy the custom world file to the PX4 Gazebo worlds directory
-   cp ros2_ws/src/assets/gazebo_world/grass_world.sdf ~/PX4-Autopilot/Tools/simulation/gz/worlds/
-   ```
+```bash
+source ~/ros2_ws/install/setup.bash
+ros2 launch uav_bringup bringup.launch.py                                   # vision PNG, circle target
+ros2 launch uav_bringup bringup.launch.py motion_mode:=sinusoidal max_range:=10.0
+ros2 launch uav_bringup bringup.launch.py guidance:=rl                      # RL (GRU) policy
+ros2 launch uav_bringup bringup.launch.py guidance:=gps_png                 # GPS PNG baseline (no vision)
+ros2 launch uav_bringup bringup.launch.py headless:=true                    # no OpenCV window
+```
 
-   > The above steps only need to be performed once. After that, to start the simulation, simply enter the PX4-Autopilot directory and run the startup script:
-   ```bash
-   cd ~/PX4-Autopilot
-   ./run_swarm.sh
-   ```
+| Argument | Values | Default |
+| :--- | :--- | :--- |
+| `guidance` | `png` (`uav_vision_png`), `rl` (`uav_rl_guidance`), `gps_png` (`uav_png_intercept`) | `png` |
+| `motion_mode` | `circle`, `sinusoidal`, `random_walk` | `circle` |
+| `max_range` | target movement range (m) | `10.0` |
+| `headless` | `true`: no OpenCV window; annotated frames are published on `/camera_detect_image` | `false` |
+| `csv_path` | statistics CSV path; empty = default below | `""` |
 
-   This script automatically starts the Gazebo simulation server, two drones (px4_1 interceptor + px4_2 target), the MicroXRCEAgent, and the camera topic bridge.
+Statistics are written to `~/ros2_ws/logs/<package>/` (in Docker this is `./logs/` in the repo
+on the host). Analyse them with `assets/vpng_plot.py`.
 
+**Target motion modes**:
 
-1. **Start the Target Simulator**:
-   ```bash
-   # Default circular motion
-   ros2 run uav_target_sim uav_target_sim
+| Parameter | Motion Mode | Kinematic Formula | Characteristics |
+| :--- | :--- | :--- | :--- |
+| `circle` | Uniform circular | R=5m, w=0.5rad/s | Default mode, uniform circular motion with a radius of 5m |
+| `sinusoidal` | Sinusoidal maneuver | a=0.5*sin(0.5t) m/s<sup>2</sup> | Forward uniform 1m/s + lateral sinusoidal acceleration, periodic evasion |
+| `random_walk` | Random walk | v(t+dt) = v(t) + N(0, 0.2) | Random velocity perturbation, speed limited to 3m/s, irregular escape |
 
-   # Or select the motion mode and movement range via parameters
-   ros2 run uav_target_sim uav_target_sim --ros-args -p motion_mode:=sinusoidal -p max_range:=10.0
+### 6. Running nodes individually
 
-   # You can also use the launch file
-   ros2 launch uav_target_sim target_sim.launch.py motion_mode:=random_walk
-   ```
+The single launch above is equivalent to the following. Use these when you want to restart one
+node at a time.
 
-   **Supported target motion modes**:
+```bash
+ros2 launch uav_target_sim target_sim.launch.py motion_mode:=random_walk
+ros2 run uav_vision_dectect uav_vision_dectect --ros-args -p headless:=true
+ros2 launch uav_vision_png vision_png.launch.py      # or: ros2 launch uav_rl_guidance rl_guidance.launch.py
+```
 
-   | Parameter | Motion Mode | Kinematic Formula | Characteristics |
-   | :--- | :--- | :--- | :--- |
-   | `circle` | Uniform circular | R=5m, w=0.5rad/s | Default mode, uniform circular motion with a radius of 5m |
-   | `sinusoidal` | Sinusoidal maneuver | a=0.5*sin(0.5t) m/s<sup>2</sup> | Forward uniform 1m/s + lateral sinusoidal acceleration, periodic evasion |
-   | `random_walk` | Random walk | v(t+dt) = v(t) + N(0, 0.2) | Random velocity perturbation, speed limited to 3m/s, irregular escape |
+> **Parameter priority** for `uav_vision_png` and `uav_rl_guidance`: launch CLI > `config/params.yaml` > defaults in code.
+> `ros2 run` does **not** load `params.yaml`. Use `ros2 launch`, or pass `--ros-args -p name:=value`.
+> Use `ros2 param get /uav_vision_png <param_name>` to inspect the value in effect.
 
-   > The `max_range` parameter (default 10m) controls the target movement range to prevent the target from flying out of the interceptor's field of view.
+**Paths** (all are ROS parameters; an empty value means the default):
 
-2. **Start Vision-Guided Interception**:
-   ```bash
-   # Recommended to run directly (uses the default parameters in the .hpp file)
-   ros2 run uav_vision_png uav_vision_png
+| Node | Parameter | Default |
+| :--- | :--- | :--- |
+| `uav_vision_dectect` | `yolo_model_path` | `share/uav_vision_dectect/model/yolov5/GDUT_UAV.onnx` |
+| `uav_vision_dectect` | `lighttrack_init_model`, `lighttrack_update_model` | `share/uav_vision_dectect/model/light_track/lighttrack_{init,update}` (no `.onnx`) |
+| `uav_rl_guidance` | `model_path` | `share/uav_rl_guidance/models/policy.onnx` |
+| `uav_vision_png` / `uav_rl_guidance` / `uav_png_intercept` | `csv_path` | `~/ros2_ws/logs/<package>/*.csv` |
 
-   # Or use the launch file to load parameters from config/params.yaml
-   ros2 launch uav_vision_png vision_png.launch.py
-   ```
+**RL guidance** (`uav_rl_guidance`) is a GRU policy trained with BC + PPO. It uses the same topics,
+state machine and CSV format as `uav_vision_png`. Useful options:
+`fallback_png:=true` (A/B baseline: built-in PNG only) and `bench_test:=true` (skip takeoff). If the
+policy outputs invalid commands, a watchdog switches to the built-in PNG. Training code:
+[AeroIntercept](https://github.com/Eaglewzw/AeroIntercept). To re-export the model, run
+`python3 uav_rl_guidance/src/export_onnx.py`.
 
-   > **Parameter Configuration Notes**: The parameter priority of the `uav_vision_png` node is:
-   >   **launch CLI > params.yaml > .hpp member initial values**
-   >
-   > - When started with `ros2 run`: parameters take the default values in `.hpp`; **`params.yaml` is not loaded automatically**, so you need to pass parameters manually via `--ros-args -p param_name:=value`
-   > - When started with `ros2 launch`: the launch file automatically loads `config/params.yaml`, and the YAML values override the `.hpp` defaults
-   > - During debugging, use `ros2 param get /uav_vision_png <param_name>` to inspect the currently effective value
-   > - See `uav_vision_png/config/params.yaml` for tunable parameters, including PNG gain, FOV compensation, takeoff altitude, etc.
+**BC data collection** (recording PNG flights for behaviour cloning):
+`uav_bc_recorder/launch_bc_collection.sh [circle|sinusoidal|random_walk] [out_dir] [max_duration]`.
 
-2-Alt. **Start RL Learned Guidance Interception (Alternative)** 🆕:
-   `uav_rl_guidance` is a GRU policy guidance node trained with reinforcement learning (BC + PPO), used to replace the traditional PNG algorithm.
-   It maintains the same topic interfaces, state machine, and CSV statistics format as `uav_vision_png`, so it can be used as a seamless replacement.
-   It uses ONNX Runtime for inference, with zero PyTorch dependencies and a pure C++ implementation.
-
-   ```bash
-   # Method 1: Launch via the launch file (automatically loads config/params.yaml)
-   ros2 launch uav_rl_guidance rl_guidance.launch.py
-
-   # Method 2: Run directly (uses the default parameters in the code)
-   ros2 run uav_rl_guidance uav_rl_guidance
-
-   # A/B baseline mode: use the built-in PNG throughout, without loading the policy model (equivalent to uav_vision_png)
-   ros2 launch uav_rl_guidance rl_guidance.launch.py fallback_png:=true
-
-   # Bench debugging: skip takeoff and enter SEARCHING directly
-   ros2 launch uav_rl_guidance rl_guidance.launch.py bench_test:=true
-   ```
-
-   > **Architecture Notes**: The RL policy outputs velocity commands during the INTERCEPT phase; if the policy behaves abnormally (watchdog), it automatically falls back to the built-in PNG controller.
-   > The policy model (ONNX `.onnx`) is stored under `uav_rl_guidance/models/`.
-   > The training code is available at [AeroIntercept](https://github.com/Eaglewzw/AeroIntercept). To update the model, run `python3 uav_rl_guidance/src/export_onnx.py`.
-
-3. **Start Vision Detection**:
-   ```bash
-   ros2 run uav_vision_dectect uav_vision_dectect
-   ```
 ---
 
 ---

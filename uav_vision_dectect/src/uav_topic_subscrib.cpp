@@ -53,6 +53,8 @@ UavTopicSubscrib::UavTopicSubscrib() : Node("uav_vision_dectect")
         "lighttrack_init_model", model_dir + "/light_track/lighttrack_init");
     std::string update_model = this->declare_parameter(
         "lighttrack_update_model", model_dir + "/light_track/lighttrack_update");
+    // headless=true：不弹 OpenCV 窗口，改为发布标注图像到 /camera_detect_image
+    headless_ = this->declare_parameter("headless", false);
 
     siam_tracker = new LightTrack(init_model.c_str(), update_model.c_str());
 
@@ -72,6 +74,9 @@ UavTopicSubscrib::UavTopicSubscrib() : Node("uav_vision_dectect")
     uav_result_rect = cv::Rect(-1, -1, -1, -1);
 
     uav_detect_result_publisher_ = this->create_publisher<uav_common_msg::msg::RectMsg>("/camera_detect_result", 10);
+    if (headless_) {
+        annotated_image_publisher_ = this->create_publisher<sensor_msgs::msg::Image>("/camera_detect_image", 10);
+    }
     uav_detect_result_thread_ = std::thread(&UavTopicSubscrib::uav_detect_result_loop, this);
 }
 
@@ -257,10 +262,15 @@ void UavTopicSubscrib::image_callback(const sensor_msgs::msg::Image::SharedPtr m
     std::string frameLabel = "FPS: " + std::to_string(fps).substr(0, 5);
     cv::putText(frame, frameLabel, cv::Point(20, 80), cv::FONT_HERSHEY_SIMPLEX, 0.8, cv::Scalar(255, 255, 0), 2);
 
-    cv::namedWindow("Result", cv::WINDOW_NORMAL);
-    cv::resizeWindow("Result", 640, 640);
-    cv::imshow("Result", frame);
-    cv::waitKey(1);
+    if (headless_) {
+        annotated_image_publisher_->publish(
+            *cv_bridge::CvImage(msg->header, sensor_msgs::image_encodings::BGR8, frame).toImageMsg());
+    } else {
+        cv::namedWindow("Result", cv::WINDOW_NORMAL);
+        cv::resizeWindow("Result", 640, 640);
+        cv::imshow("Result", frame);
+        cv::waitKey(1);
+    }
 }
 
 // 辅助函数保持不变
