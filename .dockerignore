@@ -1,0 +1,3 @@
+# The image only needs the setup script; the repo is bind-mounted at runtime.
+*
+!scripts/setup_env.sh

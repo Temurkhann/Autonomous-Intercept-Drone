@@ -1,0 +1,2 @@
+# Run logs / CSV written by the nodes (mounted at ~/ros2_ws/logs in the container)
+logs/

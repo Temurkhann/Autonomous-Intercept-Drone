@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+# Helper for the dev container. Usage: docker/dev.sh <command>
+#   build [--gpu]  build the image (--gpu: CUDA ONNX Runtime)
+#   up             start the container in the background
+#   shell          open a shell inside the running container
+#   down           stop and remove the container (volumes are kept)
+#   clean          down + delete the build/install/log volumes
+set -euo pipefail
+
+cd "$(dirname "$0")"
+export HOST_UID="$(id -u)" HOST_GID="$(id -g)"
+mkdir -p ../logs
+
+# Allow only this host user (the container runs with the same UID) to use
+# the X server. Narrower than "xhost +" or "xhost +local:".
+allow_x11() {
+    if [[ -n "${DISPLAY:-}" ]] && command -v xhost >/dev/null; then
+        xhost +SI:localuser:"$(id -un)" >/dev/null
+    fi
+}
+
+case "${1:-}" in
+    build)
+        if [[ "${2:-}" == "--gpu" ]]; then
+            export ORT_GPU=1 BASE_IMAGE=nvidia/cuda:12.6.3-cudnn-runtime-ubuntu22.04
+        fi
+        docker compose build dev ;;
+    up)     allow_x11; docker compose up -d dev ;;
+    shell)  allow_x11; docker compose exec dev bash ;;
+    down)   docker compose down ;;
+    clean)  docker compose down -v ;;
+    *)      sed -n '2,8p' "$0"; exit 1 ;;
+esac

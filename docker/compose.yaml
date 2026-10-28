@@ -1,0 +1,52 @@
+# Dev container for Autonomous-Intercept-Drone. See docs/DOCKER.md.
+# Use docker/dev.sh rather than calling this directly: it sets UID/GID and
+# the X11 access rule.
+name: intercept
+
+services:
+  dev:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+      args:
+        BASE_IMAGE: ${BASE_IMAGE:-ubuntu:22.04}
+        ORT_GPU: ${ORT_GPU:-0}
+        USER_UID: ${HOST_UID:-1000}
+        USER_GID: ${HOST_GID:-1000}
+    image: intercept-dev:humble
+    container_name: intercept-dev
+    hostname: intercept-dev
+    init: true
+    stdin_open: true
+    tty: true
+    # Fast DDS shared-memory transport carries 1920x1080 camera frames;
+    # Docker's default 64 MB /dev/shm is too small.
+    shm_size: "2gb"
+    environment:
+      DISPLAY: ${DISPLAY:-:0}
+      QT_X11_NO_MITSHM: "1"
+      NVIDIA_VISIBLE_DEVICES: all
+      NVIDIA_DRIVER_CAPABILITIES: all   # compute for ONNX Runtime, graphics for Gazebo
+    volumes:
+      # Repo, edited on the host, built inside
+      - ..:/home/dev/ros2_ws/src
+      # CSV / run logs written by the nodes, visible on the host in ./logs
+      - ../logs:/home/dev/ros2_ws/logs
+      # colcon outputs in named volumes: survive container rebuilds, fast incremental builds
+      - ws_build:/home/dev/ros2_ws/build
+      - ws_install:/home/dev/ros2_ws/install
+      - ws_log:/home/dev/ros2_ws/log
+      # X11 socket for the Gazebo GUI and detector windows
+      - /tmp/.X11-unix:/tmp/.X11-unix:rw
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+
+volumes:
+  ws_build:
+  ws_install:
+  ws_log:

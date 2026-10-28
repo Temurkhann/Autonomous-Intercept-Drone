@@ -1,0 +1,14 @@
+{
+  "name": "Autonomous Intercept Drone (Humble + Harmonic + PX4 v1.16)",
+  "dockerComposeFile": ["../docker/compose.yaml"],
+  "service": "dev",
+  "workspaceFolder": "/home/dev/ros2_ws/src",
+  "remoteUser": "dev",
+  "initializeCommand": "mkdir -p logs && xhost +SI:localuser:$(id -un) || true",
+  "shutdownAction": "stopCompose",
+  "customizations": {
+    "vscode": {
+      "extensions": ["ms-vscode.cpptools", "ms-python.python", "ms-iot.vscode-ros"]
+    }
+  }
+}
