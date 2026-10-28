@@ -39,6 +39,7 @@ public:
     uav_chase();
     ~uav_chase();
 private: 
+	std::string log_path_;  // 空 = ~/ros2_ws/logs/uav_ibvs_control/px4_2_xyz_log.txt
 	//  解锁无人机
 	void arm();
 	//	锁定无人机

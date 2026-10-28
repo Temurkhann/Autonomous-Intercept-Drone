@@ -275,7 +275,7 @@ private:
 
     // CSV 文件
     std::ofstream csv_file_;
-    std::string   csv_path_ = "/home/verser/ros2_ws/vpng_intercept_stats.csv";
+    std::string   csv_path_;  ///< 空 = ~/ros2_ws/logs/uav_vision_png/vpng_intercept_stats.csv
 
     // 拦截统计摘要
     struct InterceptStats {

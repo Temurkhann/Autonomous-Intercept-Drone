@@ -8,15 +8,13 @@
 #include <cmath>
 #include <memory> 
 
-
-// 定义模型路径 (建议改为 ROS2 参数加载)
-const std::string YOLO_ENGINE_PATH = "src/uav_vision_dectect/model/yolov5/GDUT_UAV.onnx";
+#include <ament_index_cpp/get_package_share_directory.hpp>
 
 void UavTopicSubscrib::initTensorRT()
 {
     // 配置并初始化 YOLO 检测器
     DetectorConfig config;
-    config.modelPath = YOLO_ENGINE_PATH;
+    config.modelPath = yolo_model_path_;
     config.confThreshold = 0.4f;
     config.iouThreshold = 0.45f;
     config.inputWidth = 640;
@@ -45,8 +43,16 @@ UavTopicSubscrib::~UavTopicSubscrib()
 UavTopicSubscrib::UavTopicSubscrib() : Node("uav_vision_dectect")
 {
     /***********************************局部跟踪器初始化***********************************/
-    std::string init_model = "/home/verser/ros2_ws/src/uav_vision_dectect/model/light_track/lighttrack_init";
-    std::string update_model = "/home/verser/ros2_ws/src/uav_vision_dectect/model/light_track/lighttrack_update";
+    // 模型路径参数，默认指向随包安装的 share/uav_vision_dectect/model/
+    // LightTrack 路径不带扩展名，LightTrack 内部会追加 ".onnx"
+    const std::string model_dir =
+        ament_index_cpp::get_package_share_directory("uav_vision_dectect") + "/model";
+    yolo_model_path_ = this->declare_parameter(
+        "yolo_model_path", model_dir + "/yolov5/GDUT_UAV.onnx");
+    std::string init_model = this->declare_parameter(
+        "lighttrack_init_model", model_dir + "/light_track/lighttrack_init");
+    std::string update_model = this->declare_parameter(
+        "lighttrack_update_model", model_dir + "/light_track/lighttrack_update");
 
     siam_tracker = new LightTrack(init_model.c_str(), update_model.c_str());
 

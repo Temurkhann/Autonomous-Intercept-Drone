@@ -15,6 +15,7 @@ list(APPEND CMAKE_MODULE_PATH "/usr/share/cmake/geographiclib")
 
 find_package(ament_cmake REQUIRED)
 find_package(rclcpp      REQUIRED)
+find_package(ament_index_cpp REQUIRED)
 find_package(px4_msgs    REQUIRED)
 find_package(uav_common_msg REQUIRED)
 find_package(GeographicLib  REQUIRED)
@@ -42,6 +43,7 @@ target_link_libraries(uav_rl_guidance
 
 ament_target_dependencies(uav_rl_guidance
   rclcpp
+  ament_index_cpp
   px4_msgs
   uav_common_msg
 )

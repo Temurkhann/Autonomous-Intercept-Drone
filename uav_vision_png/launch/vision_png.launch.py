@@ -31,8 +31,8 @@ def generate_launch_description():
 
     declare_csv = DeclareLaunchArgument(
         'csv_path',
-        default_value='/home/verser/ros2_ws/vpng_intercept_stats.csv',
-        description='拦截统计 CSV 输出路径')
+        default_value='',
+        description='拦截统计 CSV 输出路径（空 = ~/ros2_ws/logs/uav_vision_png/vpng_intercept_stats.csv）')
 
     vision_png_node = Node(
         package='uav_vision_png',

@@ -20,12 +20,27 @@
 
 #include "uav_png_intercept/png_control.hpp"
 #include <iostream>
+#include <cstdlib>
+#include <filesystem>
+
+// 默认日志位置：~/ros2_ws/logs/<package>/<file>
+static std::string default_log_path(const std::string& pkg, const std::string& file)
+{
+    const char* home = std::getenv("HOME");
+    return std::string(home ? home : ".") + "/ros2_ws/logs/" + pkg + "/" + file;
+}
 
 // ============================================================
 //  构造函数
 // ============================================================
 PngInterceptor::PngInterceptor() : Node("png_interceptor")
 {
+    csv_path_ = this->declare_parameter("csv_path", std::string(""));
+    if (csv_path_.empty())
+        csv_path_ = default_log_path("uav_png_intercept", "intercept_data.csv");
+    std::error_code ec;
+    std::filesystem::create_directories(std::filesystem::path(csv_path_).parent_path(), ec);
+
     rmw_qos_profile_t qos_profile = rmw_qos_profile_sensor_data;
     auto qos = rclcpp::QoS(
         rclcpp::QoSInitialization(qos_profile.history, 5), qos_profile);
@@ -408,8 +423,7 @@ void PngInterceptor::publish_vehicle_command(uint16_t command, float p1, float p
 
 void PngInterceptor::save_data_to_csv() {
     if (!csv_file_.is_open()) {
-        // 使用绝对路径，防止找不到文件
-        csv_file_.open("/home/verser/ros2_ws/src/uav_png_intercept/intercept_data.csv", std::ios::out);
+        csv_file_.open(csv_path_, std::ios::out);
         csv_file_ << "time,s_x,s_y,s_z,t_x,t_y,t_z,dist\n";
     }
 

@@ -22,8 +22,8 @@ def generate_launch_description():
                               description="true = 全程 PNG 基线（A/B 对比）"),
         DeclareLaunchArgument("bench_test", default_value="false",
                               description="true = 跳过起飞，直接 SEARCHING（台架调试）"),
-        DeclareLaunchArgument("csv_path",
-                              default_value="/home/verser/ros2_ws/rl_intercept_stats.csv"),
+        DeclareLaunchArgument("csv_path", default_value="",
+                              description="空 = ~/ros2_ws/logs/uav_rl_guidance/rl_intercept_stats.csv"),
         Node(
             package="uav_rl_guidance",
             executable="uav_rl_guidance",

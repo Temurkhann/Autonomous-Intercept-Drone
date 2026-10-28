@@ -47,5 +47,5 @@ uav_vision_png:
     # ---- 统计参数 ----
     # 命中判定半径 (m)
     hit_radius: 0.8
-    # CSV 输出路径
-    csv_path: "/home/verser/ros2_ws/vpng_intercept_stats.csv"
+    # CSV 输出路径（空 = ~/ros2_ws/logs/uav_vision_png/vpng_intercept_stats.csv，目录自动创建）
+    csv_path: ""

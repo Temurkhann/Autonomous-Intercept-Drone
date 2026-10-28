@@ -9,7 +9,7 @@
 
 用法:
   ros2 run uav_bc_recorder uav_bc_recorder \
-      --ros-args -p out_dir:=data/bc_v2_gazebo -p mode:=circle -p max_duration:=120.0
+      --ros-args -p out_dir:=~/ros2_ws/logs/uav_bc_recorder/bc_v2_gazebo -p mode:=circle -p max_duration:=120.0
 """
 import csv
 import math
@@ -64,11 +64,12 @@ class BCRecorder(Node):
         super().__init__("uav_bc_recorder")
 
         # ---- 参数 ----
-        self.declare_parameter("out_dir", "data/bc_v2_gazebo")
+        self.declare_parameter(
+            "out_dir", os.path.expanduser("~/ros2_ws/logs/uav_bc_recorder/bc_v2_gazebo"))
         self.declare_parameter("mode", "circle")
         self.declare_parameter("max_duration", 120.0)
 
-        self._out_dir = self.get_parameter("out_dir").value
+        self._out_dir = os.path.expanduser(self.get_parameter("out_dir").value)
         self._mode = self.get_parameter("mode").value
         self._max_duration = self.get_parameter("max_duration").value
 

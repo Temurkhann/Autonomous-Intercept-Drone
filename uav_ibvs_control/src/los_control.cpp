@@ -2,7 +2,16 @@
 #include <fstream>
 #include <iomanip>
 #include <GeographicLib/Geocentric.hpp>
+#include <cstdlib>
+#include <filesystem>
 using namespace GeographicLib;
+
+// 默认日志位置：~/ros2_ws/logs/<package>/<file>
+static std::string default_log_path(const std::string& pkg, const std::string& file)
+{
+    const char* home = std::getenv("HOME");
+    return std::string(home ? home : ".") + "/ros2_ws/logs/" + pkg + "/" + file;
+}
 
 uav_chase::~uav_chase()
 {
@@ -11,6 +20,12 @@ uav_chase::~uav_chase()
 
 uav_chase::uav_chase():Node("uav_ibvs_control")
 {
+    log_path_ = this->declare_parameter("log_path", std::string(""));
+    if (log_path_.empty())
+        log_path_ = default_log_path("uav_ibvs_control", "px4_2_xyz_log.txt");
+    std::error_code ec;
+    std::filesystem::create_directories(std::filesystem::path(log_path_).parent_path(), ec);
+
     {
         rmw_qos_profile_t qos_profile = rmw_qos_profile_sensor_data;
         auto qos = rclcpp::QoS(rclcpp::QoSInitialization(qos_profile.history, 5), qos_profile);
@@ -98,7 +113,7 @@ uav_chase::uav_chase():Node("uav_ibvs_control")
 
 			static std::ofstream log_file;
 			if (!log_file.is_open()) {
-				log_file.open("/home/verser/ros2_ws/px4_2_xyz_log.txt", std::ios::out | std::ios::app);
+				log_file.open(log_path_, std::ios::out | std::ios::app);
 				if (!log_file.is_open()) {
 					RCLCPP_ERROR(this->get_logger(), "无法打开日志文件！");
 					return;

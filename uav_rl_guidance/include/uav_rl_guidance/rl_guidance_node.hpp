@@ -276,7 +276,7 @@ private:
     int    lost_frames_total_   = 0;
     int    csv_counter_  = 0;
     std::ofstream csv_file_;
-    std::string   csv_path_ = "/home/verser/ros2_ws/rl_intercept_stats.csv";
+    std::string   csv_path_;  // 空 = ~/ros2_ws/logs/uav_rl_guidance/rl_intercept_stats.csv
 
     void gps_to_ned(double lat, double lon, double alt,
                     double& n, double& e, double& d);

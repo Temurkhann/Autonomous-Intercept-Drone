@@ -10,7 +10,18 @@
 
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <chrono>
+#include <filesystem>
+
+#include <ament_index_cpp/get_package_share_directory.hpp>
+
+// 默认日志位置：~/ros2_ws/logs/<package>/<file>
+static std::string default_log_path(const std::string& pkg, const std::string& file)
+{
+    const char* home = std::getenv("HOME");
+    return std::string(home ? home : ".") + "/ros2_ws/logs/" + pkg + "/" + file;
+}
 
 // PX4 QoS profile
 #include <rmw/qos_profiles.h>
@@ -337,8 +348,7 @@ RLGuidanceNode::RLGuidanceNode()
       ort_env_(ORT_LOGGING_LEVEL_WARNING, "RLGuidance")
 {
     // ---- 声明参数 ----
-    this->declare_parameter("model_path",
-        "/home/verser/ros2_ws/src/uav_rl_guidance/models/policy.onnx");
+    this->declare_parameter("model_path", std::string(""));
     this->declare_parameter("fallback_png", false);
     this->declare_parameter("focal_length", 1397.2f);
     this->declare_parameter("image_width", 1920);
@@ -354,8 +364,7 @@ RLGuidanceNode::RLGuidanceNode()
     this->declare_parameter("coast_thresh", 30);
     this->declare_parameter("lost_thresh", 90);
     this->declare_parameter("hit_radius", 0.8f);
-    this->declare_parameter("csv_path",
-        "/home/verser/ros2_ws/rl_intercept_stats.csv");
+    this->declare_parameter("csv_path", std::string(""));
     this->declare_parameter("bench_test", false);
     this->declare_parameter("dv_angle_max", 1.2f);
 
@@ -384,6 +393,13 @@ RLGuidanceNode::RLGuidanceNode()
     csv_path_         = g_str("csv_path");
     dv_angle_max_     = static_cast<float>(g_float("dv_angle_max"));
     std::string model_path = g_str("model_path");
+    if (model_path.empty())
+        model_path = ament_index_cpp::get_package_share_directory("uav_rl_guidance")
+                   + "/models/policy.onnx";
+    if (csv_path_.empty())
+        csv_path_ = default_log_path("uav_rl_guidance", "rl_intercept_stats.csv");
+    std::error_code ec;
+    std::filesystem::create_directories(std::filesystem::path(csv_path_).parent_path(), ec);
 
     // ---- 加载 ONNX 模型 ----
     if (!fallback_png_) {

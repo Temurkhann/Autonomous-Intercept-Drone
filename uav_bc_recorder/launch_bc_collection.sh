@@ -15,7 +15,7 @@
 set -e
 
 MODE="${1:-circle}"
-OUT_DIR="${2:-data/bc_v2_gazebo}"
+OUT_DIR="${2:-$HOME/ros2_ws/logs/uav_bc_recorder/bc_v2_gazebo}"
 MAX_DURATION="${3:-120.0}"
 
 echo "================================================"

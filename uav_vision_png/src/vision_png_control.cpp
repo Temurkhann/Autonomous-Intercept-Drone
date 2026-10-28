@@ -23,6 +23,15 @@
 #include "uav_vision_png/vision_png_control.hpp"
 #include <iomanip>
 #include <cmath>
+#include <cstdlib>
+#include <filesystem>
+
+// 默认日志位置：~/ros2_ws/logs/<package>/<file>
+static std::string default_log_path(const std::string& pkg, const std::string& file)
+{
+    const char* home = std::getenv("HOME");
+    return std::string(home ? home : ".") + "/ros2_ws/logs/" + pkg + "/" + file;
+}
 
 // ============================================================
 //  构造函数
@@ -68,6 +77,10 @@ VisionPNG::VisionPNG() : Node("uav_vision_png")
     lost_thresh_       = this->get_parameter("lost_thresh").as_int();
     hit_radius_        = (float)this->get_parameter("hit_radius").as_double();
     csv_path_          = this->get_parameter("csv_path").as_string();
+    if (csv_path_.empty())
+        csv_path_ = default_log_path("uav_vision_png", "vpng_intercept_stats.csv");
+    std::error_code ec;
+    std::filesystem::create_directories(std::filesystem::path(csv_path_).parent_path(), ec);
 
     // ---- 相机→机体旋转矩阵（与 los_control.cpp 保持一致）----
     // Cx → By,  Cy → Bz,  Cz → Bx

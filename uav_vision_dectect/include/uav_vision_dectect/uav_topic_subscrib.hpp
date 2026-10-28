@@ -56,6 +56,7 @@ class UavTopicSubscrib : public rclcpp::Node
         void initTensorRT();
 
         std::unique_ptr<YoloDetector> yolo_detector_;
+        std::string yolo_model_path_;
 
 
         /**************************************************/

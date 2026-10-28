@@ -104,6 +104,7 @@ private:
 
     // -------- 数据记录 --------
     std::ofstream csv_file_;
+    std::string   csv_path_;  // 空 = ~/ros2_ws/logs/uav_png_intercept/intercept_data.csv
     GeographicLib::LocalCartesian geo_converter_; // 统一的坐标转换器
     bool origin_set_ = false;
     void save_data_to_csv();
