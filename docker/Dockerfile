@@ -41,10 +41,12 @@ RUN if [ "${ORT_GPU}" = "1" ]; then GPU_FLAG=--gpu; else GPU_FLAG=; fi \
  && /usr/local/bin/setup_env.sh --no-px4 ${GPU_FLAG} \
  && rm -rf /var/lib/apt/lists/*
 
-# PX4 as the user so its build tree and pip packages live in the user's home
+# PX4 as the user so its build tree and pip packages live in the user's home.
+# Separate script/COPY so changes here don't invalidate the system layer above.
+COPY scripts/setup_px4.sh /usr/local/bin/setup_px4.sh
 USER ${USERNAME}
 WORKDIR /home/${USERNAME}
-RUN /usr/local/bin/setup_env.sh --px4-only \
+RUN /usr/local/bin/setup_px4.sh \
  && sudo rm -rf /var/lib/apt/lists/*
 
 # grass_world.sdf and run_swarm.sh come from the bind-mounted repo; the links

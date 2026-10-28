@@ -10,7 +10,7 @@
 #   4. Micro-XRCE-DDS Agent
 #   5. ONNX Runtime (CPU by default, --gpu for the CUDA build) into
 #      /usr/local/lib and /usr/local/include
-#   6. PX4-Autopilot (cloned to --px4-dir, Tools/setup/ubuntu.sh, SITL build)
+#   6. PX4-Autopilot v1.16.2 via scripts/setup_px4.sh (SITL only)
 #
 # Supported OS: Ubuntu 22.04 only (ROS 2 Humble). On other releases use the
 # Docker image instead, see docs/DOCKER.md.
@@ -28,7 +28,6 @@
 set -euo pipefail
 
 ROS_DISTRO=humble
-PX4_VERSION=v1.16.2        # must stay on v1.16.x to match the px4_msgs submodule
 XRCE_AGENT_VERSION=v2.4.3
 ORT_VERSION=1.20.1
 
@@ -125,7 +124,7 @@ install_workspace_deps() {
         build-essential cmake git wget unzip
         libeigen3-dev libgeographic-dev geographiclib-tools
         libopencv-dev python3-opencv python3-numpy python3-pip
-        apache2-utils                      # rotatelogs, used by run_swarm.sh
+        apache2-utils psmisc procps        # rotatelogs, killall, pgrep: used by run_swarm.sh
         ros-${ROS_DISTRO}-cv-bridge
         ros-${ROS_DISTRO}-ament-index-cpp
         ros-${ROS_DISTRO}-ament-index-python
@@ -202,35 +201,7 @@ install_onnxruntime() {
 # 6. PX4-Autopilot
 # -------------------------------------------------------
 install_px4() {
-    log "PX4-Autopilot ${PX4_VERSION} in ${PX4_DIR}"
-    if [[ ! -d "${PX4_DIR}/.git" ]]; then
-        git clone --recursive --depth 1 --shallow-submodules -b "${PX4_VERSION}" \
-            https://github.com/PX4/PX4-Autopilot.git "${PX4_DIR}"
-    else
-        local cur
-        cur=$(git -C "${PX4_DIR}" describe --tags --exact-match 2>/dev/null || echo unknown)
-        if [[ "${cur}" != "${PX4_VERSION}" ]]; then
-            echo "    [warn] ${PX4_DIR} is at '${cur}', expected ${PX4_VERSION}." \
-                 "Leaving it untouched; px4_msgs may not match." >&2
-        else
-            skip "clone exists at ${PX4_VERSION}"
-        fi
-    fi
-
-    local stamp="${PX4_DIR}/.setup_env_ubuntu_done"
-    if [[ -f "${stamp}" ]]; then
-        skip "Tools/setup/ubuntu.sh already ran"
-    else
-        # --no-nuttx: simulation only, no hardware toolchain
-        bash "${PX4_DIR}/Tools/setup/ubuntu.sh" --no-nuttx
-        touch "${stamp}"
-    fi
-
-    if [[ -x "${PX4_DIR}/build/px4_sitl_default/bin/px4" ]]; then
-        skip "SITL already built"
-    else
-        make -C "${PX4_DIR}" px4_sitl
-    fi
+    "$(dirname "$(readlink -f "$0")")/setup_px4.sh" --px4-dir "${PX4_DIR}"
 }
 
 # -------------------------------------------------------

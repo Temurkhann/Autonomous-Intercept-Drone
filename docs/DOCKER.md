@@ -63,8 +63,10 @@ docker/dev.sh build          # CPU ONNX Runtime (default)
 docker/dev.sh build --gpu    # CUDA 12 + cuDNN 9 ONNX Runtime, YOLO runs on the GPU
 ```
 
-The first build takes a while (around 30–60 min). It installs ROS 2, Gazebo and the
-XRCE Agent and builds PX4 SITL. Later builds are cached.
+The first build installs ROS 2, Gazebo and the XRCE Agent (about 25 min) and fetches and builds
+PX4 SITL. The PX4 fetch is limited by GitHub bandwidth: anywhere from a few minutes to about
+45 min on a slow link. `scripts/setup_px4.sh` fetches only the submodules SITL needs, as
+tarballs, and retries failed downloads. Later builds come from cache.
 
 ## 3. Start, stop and open a shell
 

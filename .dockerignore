@@ -1,3 +1,4 @@
 # The image only needs the setup script; the repo is bind-mounted at runtime.
 *
 !scripts/setup_env.sh
+!scripts/setup_px4.sh
