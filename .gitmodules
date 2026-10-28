@@ -1,0 +1,11 @@
+# Pinned to the PX4 v1.16 message set. px4_msgs release/1.16 (392e831) is the
+# commit tagged v1.16.0 / v1.16.1 / v1.16.2, so it matches any PX4 v1.16.x
+# firmware. Do not bump these without bumping PX4_VERSION in docker/Dockerfile.
+[submodule "px4_msgs"]
+	path = px4_msgs
+	url = https://github.com/PX4/px4_msgs.git
+	branch = release/1.16
+[submodule "px4_ros_com"]
+	path = px4_ros_com
+	url = https://github.com/PX4/px4_ros_com.git
+	branch = release/1.16
