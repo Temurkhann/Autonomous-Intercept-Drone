@@ -200,6 +200,20 @@ prefetch_blobs "${PX4_DIR}"
 log "PX4 submodules (SITL subset)"
 fetch_submodules "${PX4_DIR}"
 
+# Our checkouts are partial clones: when git re-checks a file whose stat data
+# changed (inode/ctime change when Docker layers the tree), it reads the
+# committed blob for text-attribute files, which means a network fetch per
+# file (118 on the first `git describe --dirty`). Compare only mtime + size
+# (preserved from the tarball) and keep auto-gc off.
+if [[ -n "$(git -C "${PX4_DIR}" config remote.origin.partialclonefilter || true)" ]]; then
+    while read -r gitdir; do
+        repo_dir=$(dirname "${gitdir}")
+        git -C "${repo_dir}" config core.checkStat minimal
+        git -C "${repo_dir}" config core.trustctime false
+        git -C "${repo_dir}" config gc.auto 0
+    done < <(find "${PX4_DIR}" -name .git -not -path "${PX4_DIR}/build/*")
+fi
+
 # dds_topics.yaml is patched on purpose in step 3; untracked files inside
 # submodules (e.g. the grass_world.sdf link in Tools/simulation/gz) are fine
 px4_changes=$(git -C "${PX4_DIR}" status --porcelain --untracked-files=no --ignore-submodules=untracked \
