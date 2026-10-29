@@ -8,7 +8,8 @@
 set -euo pipefail
 
 cd "$(dirname "$0")"
-export HOST_UID="$(id -u)" HOST_GID="$(id -g)"
+# Account's primary group, not the current one (which is "docker" after `newgrp docker`)
+export HOST_UID="$(id -u)" HOST_GID="$(id -g "$(id -un)")"
 mkdir -p ../logs
 
 # Allow only this host user (the container runs with the same UID) to use

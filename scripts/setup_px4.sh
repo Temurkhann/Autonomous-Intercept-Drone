@@ -7,7 +7,8 @@
 #   1. PX4 ${PX4_VERSION} + the submodules SITL needs, as real git
 #      checkouts at the pinned commits (see "Fetch strategy" below)
 #   2. Tools/setup/ubuntu.sh --no-nuttx
-#   3. make px4_sitl
+#   3. add uORB topics the ROS 2 nodes need to PX4's DDS bridge list
+#   4. make px4_sitl (again whenever step 3 changed the list)
 #
 # Usage: scripts/setup_px4.sh [--px4-dir DIR] [--fetch-only]
 #   --px4-dir     checkout location (default: ~/PX4-Autopilot)
@@ -199,9 +200,13 @@ prefetch_blobs "${PX4_DIR}"
 log "PX4 submodules (SITL subset)"
 fetch_submodules "${PX4_DIR}"
 
-if [[ -n "$(git -C "${PX4_DIR}" status --porcelain --untracked-files=no --ignore-submodules=none)" ]]; then
+# dds_topics.yaml is patched on purpose in step 3; untracked files inside
+# submodules (e.g. the grass_world.sdf link in Tools/simulation/gz) are fine
+px4_changes=$(git -C "${PX4_DIR}" status --porcelain --untracked-files=no --ignore-submodules=untracked \
+              | grep -v 'src/modules/uxrce_dds_client/dds_topics.yaml' || true)
+if [[ -n "${px4_changes}" ]]; then
     echo "    [warn] PX4 tree differs from ${PX4_VERSION}:" >&2
-    git -C "${PX4_DIR}" status --short --untracked-files=no | head -20 >&2
+    echo "${px4_changes}" | head -20 >&2
 fi
 [[ ${FETCH_ONLY} -eq 1 ]] && exit 0
 
@@ -218,10 +223,34 @@ else
 fi
 
 # -------------------------------------------------------
-# 3. SITL build
+# 3. uORB topics the ROS 2 nodes need that PX4 v1.16 does not send over
+#    DDS by default. The list is compiled into the firmware.
+#      hover_thrust_estimate: uav_vision_png / uav_rl_guidance only leave
+#      TAKE_OFF after receiving it
+# -------------------------------------------------------
+DDS_EXTRA_PUBLICATIONS=(
+    "/fmu/out/hover_thrust_estimate px4_msgs::msg::HoverThrustEstimate"
+)
+log "PX4 DDS topics"
+dds_yaml="${PX4_DIR}/src/modules/uxrce_dds_client/dds_topics.yaml"
+for entry in "${DDS_EXTRA_PUBLICATIONS[@]}"; do
+    read -r topic type <<< "${entry}"
+    if grep -q "topic: ${topic}\$" "${dds_yaml}"; then
+        skip "${topic} already published"
+        continue
+    fi
+    awk -v t="${topic}" -v ty="${type}" \
+        '{print} /^publications:$/ && !done {print ""; print "  - topic: " t; print "    type: " ty; done=1}' \
+        "${dds_yaml}" > "${dds_yaml}.tmp" && mv "${dds_yaml}.tmp" "${dds_yaml}"
+    echo "    added ${topic}"
+done
+
+# -------------------------------------------------------
+# 4. SITL build
 # -------------------------------------------------------
 log "PX4 SITL build"
-if [[ -x "${PX4_DIR}/build/px4_sitl_default/bin/px4" ]]; then
+px4_bin="${PX4_DIR}/build/px4_sitl_default/bin/px4"
+if [[ -x "${px4_bin}" ]] && [[ ! "${dds_yaml}" -nt "${px4_bin}" ]]; then
     skip "SITL already built"
 else
     # Submodules are already at their pinned commits; stop the build from

@@ -29,6 +29,14 @@ if ! command -v ros2 &>/dev/null; then
     source /opt/ros/humble/setup.bash
 fi
 
+# 仿真参数：
+#   NAV_DLL_ACT=0  无地面站（QGC）时不触发数传丢失保护，否则 PX4 拒绝解锁。
+#                  在两架机就绪后用 px4-param 运行时设置：x500 机架文件会在
+#                  PX4_PARAM_* 环境变量之后执行 param set-default NAV_DLL_ACT 2，
+#                  把环境变量设置的 0（等于固件默认值）覆盖掉。
+# 高度源使用 PX4 默认（气压计）。曾设置的 EKF2_HGT_REF=2（GPS 高度）会使
+# px4_1 的 global position alt_valid 始终为 False，从而拒绝解锁。
+
 # 日志轮转配置：每个日志最大 5MB，保留最近 2 个文件
 LOG_MAX_SIZE="5M"
 LOG_MAX_FILES=2
@@ -111,7 +119,6 @@ PX4_GZ_WORLD=grass_world \
 PX4_SYS_AUTOSTART=4002 \
 PX4_GZ_MODEL_POSE="0,0" \
 PX4_SIM_MODEL=gz_x500_depth \
-PX4_PARAM_EKF2_HGT_REF=2 \
     ./build/px4_sitl_default/bin/px4 -i 1 2>&1 | rotatelogs -n $LOG_MAX_FILES drone1.log $LOG_MAX_SIZE &
 PID1=$!
 echo "   -> Drone 1 PID: $PID1 (日志: drone1.log, 最大 ${LOG_MAX_SIZE} x${LOG_MAX_FILES})"
@@ -153,6 +160,12 @@ PID2=$!
 echo "   -> Drone 2 PID: $PID2 (日志: drone2.log, 最大 ${LOG_MAX_SIZE} x${LOG_MAX_FILES})"
 wait_until 60 "px4_1 已连接 XRCE Agent" ros_topic_exists /px4_1/fmu/out/vehicle_local_position
 wait_until 60 "px4_2 已连接 XRCE Agent" ros_topic_exists /px4_2/fmu/out/vehicle_local_position
+
+# 无地面站仿真：关闭数传丢失保护（见脚本开头说明）
+for inst in 1 2; do
+    ./build/px4_sitl_default/bin/px4-param --instance "$inst" set NAV_DLL_ACT 0 >/dev/null
+done
+echo "   -> ✓ NAV_DLL_ACT=0 (px4_1, px4_2)"
 
 # -------------------------------------------------------
 # 6. 启动摘要

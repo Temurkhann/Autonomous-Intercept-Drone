@@ -189,6 +189,18 @@ ros2 launch uav_bringup bringup.launch.py headless:=true                    # no
 Statistics are written to `~/ros2_ws/logs/<package>/` (in Docker this is `./logs/` in the repo
 on the host). Analyse them with `assets/vpng_plot.py`.
 
+**PX4 setup the nodes rely on.** `scripts/setup_px4.sh` and `run_swarm.sh` handle all of this. If
+you use your own PX4 checkout, you have to do it yourself:
+
+| Requirement | Why | Where it's handled |
+| :--- | :--- | :--- |
+| `/fmu/out/hover_thrust_estimate` published over DDS | `uav_vision_png` and `uav_rl_guidance` only leave `TAKE_OFF` after receiving it. PX4 v1.16 doesn't publish it by default | `setup_px4.sh` adds it to `src/modules/uxrce_dds_client/dds_topics.yaml`, then rebuilds |
+| `NAV_DLL_ACT=0` on both instances | Without a ground station (QGroundControl), PX4 v1.16 refuses to arm. The x500 airframe overrides the `PX4_PARAM_*` value, so it's set at runtime | `run_swarm.sh` sets it with `px4-param` once both drones are up |
+| Default height source (barometer) | With `EKF2_HGT_REF=2` (GPS height), `px4_1`'s global altitude never becomes valid, and arming is denied | `run_swarm.sh` no longer sets it |
+
+> **Arming denied after updating from an older `run_swarm.sh`?** PX4 SITL keeps parameters between runs.
+> Delete `~/PX4-Autopilot/build/px4_sitl_default/rootfs/*/parameters*.bson` once, then start again.
+
 **Target motion modes**:
 
 | Parameter | Motion Mode | Kinematic Formula | Characteristics |

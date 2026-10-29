@@ -11,9 +11,6 @@ ARG BASE_IMAGE=ubuntu:22.04
 FROM ${BASE_IMAGE}
 
 ARG ORT_GPU=0
-ARG USERNAME=dev
-ARG USER_UID=1000
-ARG USER_GID=1000
 
 ENV DEBIAN_FRONTEND=noninteractive \
     LANG=en_US.UTF-8 \
@@ -27,19 +24,24 @@ RUN apt-get update \
  && locale-gen en_US.UTF-8 \
  && rm -rf /var/lib/apt/lists/*
 
-# Non-root user with the host UID/GID so files written to the bind mount stay
-# owned by the host user. Passwordless sudo is container-only.
-RUN groupadd --gid ${USER_GID} ${USERNAME} \
- && useradd --uid ${USER_UID} --gid ${USER_GID} -m -s /bin/bash ${USERNAME} \
- && echo "${USERNAME} ALL=(ALL) NOPASSWD:ALL" > /etc/sudoers.d/${USERNAME} \
- && chmod 0440 /etc/sudoers.d/${USERNAME}
-
 COPY scripts/setup_env.sh /usr/local/bin/setup_env.sh
 
 # System part as root: ROS 2, Gazebo, deps, XRCE Agent, ONNX Runtime
 RUN if [ "${ORT_GPU}" = "1" ]; then GPU_FLAG=--gpu; else GPU_FLAG=; fi \
  && /usr/local/bin/setup_env.sh --no-px4 ${GPU_FLAG} \
  && rm -rf /var/lib/apt/lists/*
+
+# Non-root user with the host UID/GID so files written to the bind mount stay
+# owned by the host user. Passwordless sudo is container-only. Created after
+# the system layer so a different UID/GID doesn't re-run it (ARGs declared
+# here for the same reason: a RUN depends on every ARG declared before it).
+ARG USERNAME=dev
+ARG USER_UID=1000
+ARG USER_GID=1000
+RUN groupadd --gid ${USER_GID} ${USERNAME} \
+ && useradd --uid ${USER_UID} --gid ${USER_GID} -m -s /bin/bash ${USERNAME} \
+ && echo "${USERNAME} ALL=(ALL) NOPASSWD:ALL" > /etc/sudoers.d/${USERNAME} \
+ && chmod 0440 /etc/sudoers.d/${USERNAME}
 
 # PX4 as the user so its build tree and pip packages live in the user's home.
 # Separate script/COPY so changes here don't invalidate the system layer above.
