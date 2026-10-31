@@ -119,6 +119,8 @@ std::vector<float> LightTrack::preprocess(const cv::Mat& img) {
 }
 
 void LightTrack::init(const uint8_t *img, Bbox &box, int im_h , int im_w) {
+    // 重新初始化时清掉上一个目标的峰值位置，否则首帧可能被误判为跳变
+    last_cls_score_position = kCenterPeakPosition;
     ori_img_h = im_h;
     ori_img_w = im_w;
 
@@ -127,8 +129,6 @@ void LightTrack::init(const uint8_t *img, Bbox &box, int im_h , int im_w) {
     this->target_pos.x = box.x0 + (box.x1-box.x0)/2;
     this->target_pos.y = box.y0 + (box.y1-box.y0)/2;
 
-    std::cout << "init target pos: " << target_pos << std::endl;
-    std::cout << "init target_sz: " << target_sz << std::endl;
 
     this->grids();
 
@@ -174,16 +174,21 @@ void LightTrack::init(const uint8_t *img, Bbox &box, int im_h , int im_w) {
 
 
 
-static int last_cls_score_positon = 170;
 bool LightTrack::target_pos_change(void)
 {
+    // 按响应图二维格距判断峰值跳变。原实现比较展平索引差（<=25），
+    // 纵向移动 2 格即差 36，导致机体俯仰时正常跟踪被误判为丢失
+    const int r = cls_score_position / score_size, c = cls_score_position % score_size;
+    const int lr = last_cls_score_position / score_size, lc = last_cls_score_position % score_size;
+    last_peak_jump = std::hypot(float(r - lr), float(c - lc));
+
     bool IsChangeFlag = 0;
-    if(abs(this->cls_score_position - last_cls_score_positon ) <= 25){
+    if(last_peak_jump <= max_peak_jump){
         IsChangeFlag = 0;
-        last_cls_score_positon = this->cls_score_position;
+        last_cls_score_position = this->cls_score_position;
     } else{
         IsChangeFlag = 1;
-        last_cls_score_positon = 170;
+        last_cls_score_position = kCenterPeakPosition;
     }
     return IsChangeFlag;
 }
@@ -220,11 +225,9 @@ void LightTrack::update(const cv::Mat &x_crops, float scale_z) {
         cls_score_sigmoid[i] = sigmoid(cls_score_data[i]);
     }
 
-    auto max_it = std::max_element(cls_score_sigmoid.begin(), cls_score_sigmoid.end());
-    cls_score_position = std::distance(cls_score_sigmoid.begin(), max_it);
-    track_score = *max_it;
-    std::cout << "The maximum value in the vector is: " << track_score
-              << " at position " << cls_score_position << std::endl;
+    // track_score 取原始响应最大值；峰值位置在下方加窗惩罚后确定
+    track_score = *std::max_element(cls_score_sigmoid.begin(), cls_score_sigmoid.end());
+    // 每帧打印会刷屏，track_score 由 uav_vision_dectect 写入 detector_frames.csv
 
     // Parse bbox_pred [1, 4, 18, 18]
     const float* bbox_pred_data = outputs[1].GetTensorData<float>();
@@ -261,19 +264,21 @@ void LightTrack::update(const cv::Mat &x_crops, float scale_z) {
 
     // Window penalty
     std::vector<float> pscore(spatial);
-    int r_max = 0, c_max = 0;
+    // 原实现用浮点 ((float)i/rows - r_max)*rows 求列号，截断误差使 41% 的位置
+    // 列号少 1（搜索图上偏 16px），并取到相邻格的 bbox 回归 → 跟踪框漂移、尺寸暴涨
+    int idx = 0;
     float maxScore = 0;
     for (int i = 0; i < spatial; i++) {
         pscore[i] = (penalty[i] * cls_score_sigmoid[i]) * (1 - window_influence) + window[i] * window_influence;
         if (pscore[i] > maxScore) {
             maxScore = pscore[i];
-            r_max = std::floor(i / rows);
-            c_max = ((float)i / rows - r_max) * rows;
+            idx = i;
         }
     }
+    // 跳变检测用实际选中的格：原先用未加窗的 argmax，可能与解码 bbox 的格不同
+    cls_score_position = idx;
 
     // Decode to real size
-    int idx = r_max * cols + c_max;
     float pred_xs = (pred_x1[idx] + pred_x2[idx]) / 2;
     float pred_ys = (pred_y1[idx] + pred_y2[idx]) / 2;
     float pred_w = pred_x2[idx] - pred_x1[idx];
@@ -291,14 +296,16 @@ void LightTrack::update(const cv::Mat &x_crops, float scale_z) {
 
     float res_xs = float(target_pos.x + diff_xs);
     float res_ys = float(target_pos.y + diff_ys);
-    float res_w = pred_w * lr + (1 - lr_) * target_sz.x;
-    float res_h = pred_h * lr + (1 - lr_) * target_sz.y;
+    // 与 LightTrack 上游一致：权重为 lr_ 与 (1 - lr_)，且只平滑一次。
+    // 原实现 pred*lr + (1-lr_)*sz 权重和 > 1，再二次平滑，bbox 每帧膨胀（实测 60px → 1392px）
+    float res_w = pred_w * lr_ + (1 - lr_) * target_sz.x;
+    float res_h = pred_h * lr_ + (1 - lr_) * target_sz.y;
 
     target_pos.x = int(res_xs);
     target_pos.y = int(res_ys);
 
-    target_sz.x = target_sz.x * (1 - lr_) + lr_ * res_w;
-    target_sz.y = target_sz.y * (1 - lr_) + lr_ * res_h;
+    target_sz.x = res_w;
+    target_sz.y = res_h;
 }
 
 void LightTrack::track(const uint8_t *img) {

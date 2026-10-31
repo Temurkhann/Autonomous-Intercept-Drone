@@ -23,14 +23,20 @@ public:
     void init(const uint8_t *img, Bbox &box, int im_h, int im_w);
     void track(const uint8_t *img);
 
-    int cls_score_position = 0;
+    int cls_score_position = 0;   // 本帧实际选中的响应格（加窗惩罚后的峰值，与 bbox 解码同一格）
     float track_score = 0.0f;
     bool target_pos_change(void);
+    float max_peak_jump = 5.0f;   // 相邻帧响应峰值最大允许格距（18x18 响应图）
+    float last_peak_jump = 0.0f;  // 最近一次峰值格距（日志用）
 
     cv::Point target_pos = {0, 0};
     cv::Point2f target_sz = {0.f, 0.f};
 
 private:
+    // 上一帧响应峰值位置（170 ≈ 18x18 响应图中心）。按实例保存，多个跟踪器互不干扰
+    static constexpr int kCenterPeakPosition = 170;
+    int last_cls_score_position = kCenterPeakPosition;
+
     Ort::Env env_;
     Ort::Session session_init_;
     Ort::Session session_update_;
