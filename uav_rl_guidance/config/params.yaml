@@ -7,7 +7,8 @@ uav_rl_guidance:
     fallback_png: false
 
     # ---- 相机内参（与 uav_vision_png 一致）----
-    focal_length: 1397.2
+    # Seboar S7-PRO 数字相机 s7_hd 1920x1080 @ 60 fps, HFOV 116 deg（模拟 s7_analog: 225.0 / 720 / 480）
+    focal_length: 599.9
     image_width:  1920
     image_height: 1080
 
@@ -16,18 +17,35 @@ uav_rl_guidance:
     kz:    4.0
     speed_cmd: 5.0
     d_gain: 1.0
-    k1_yaw: 0.0005
-    k2_yaw: 0.0002
-    k_ey: 0.012
+    k1_yaw: 0.001163  # 0.0005 * 1397.2/599.9 (f=225: 0.00310)
+    k2_yaw: 0.000466  # 0.0002 * 1397.2/599.9 (f=225: 0.00124)
+    k_ey: 0.008582    # 0.012 * 429.0/599.9 (px gain, same angular gain; f=225: 0.0229)
 
     # ---- 起飞参数 ----
-    standby_altitude: -6.0
+    standby_altitude: -6.0   # NED z relative to the ground at start (negative = up)
+    # SEARCHING / TRACK_LOST -> PURSUIT only after this many consecutive LOCKED images (a predicted STATUS_LOST
+    # bbox does not start it); 0 = any bbox, as before
+    pursuit_confirm_frames: 2
+    # after contact (GPS distance < reach_radius): land = PX4 LAND then stop commanding | hover = hold in place
+    done_action: land
+    # true: stay on the ground (nothing commanded) until the detector confirmed a target for
+    # launch_confirm_frames consecutive images, then arm and take off. false: take off at start
+    launch_on_detect: false
+    launch_confirm_frames: 3
+    # SEARCHING / TRACK_LOST longer than this: LAND (in place) / RTL (no_target_action) and stop; 0 = never
+    no_target_rtl_s: 0.0
+    no_target_action: land
+    # true: stop commanding (state ABORTED) once PX4 leaves offboard / disarms after having been in it
+    abort_on_takeover: true
+    takeoff_hold_s: 2.0      # s inside the 0.5 m band before SEARCHING (0.5 s once hover thrust converged)
+    takeoff_timeout_s: 60.0  # give up (LAND if armed) after this long; 0 = never
+    takeoff_climb_speed: 1.5 # m/s z-setpoint ramp; <= 0 steps to the target
 
     # ---- 目标丢失阈值（按 60Hz 检测帧计数，与 C++ 口径一致）----
     coast_thresh: 30
     lost_thresh: 90
 
     # ---- 统计参数 ----
-    hit_radius: 0.8
-    # 空 = ~/ros2_ws/logs/uav_rl_guidance/rl_intercept_stats.csv（目录自动创建）
+    reach_radius: 0.8
+    # 空 = ~/ros2_ws/logs/uav_rl_guidance/rl_pursuit_stats.csv（目录自动创建）
     csv_path: ""

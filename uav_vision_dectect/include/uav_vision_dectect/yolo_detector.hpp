@@ -10,6 +10,12 @@ struct Detection {
     cv::Rect box;
     float conf;
     int classId;
+    // aerial backend only (AerialDetection scores x 100, verdict 0 DRONE / 1 NOANIQ / 2 DRONE EMAS);
+    // -1 = not available (YOLO backend, LightTrack box). Logged and drawn, never read by the tracker
+    float drone_pct = -1.0f;
+    int top_other_class = -1;
+    float top_other_pct = -1.0f;
+    int verdict = -1;
 };
 
 // 检测器配置参数
@@ -19,7 +25,17 @@ struct DetectorConfig {
     std::string modelPath;
     int inputWidth = 640;
     int inputHeight = 640;
+    // TensorRT provider (FP16): engine is built on the first run (~1-3 min) and cached in
+    // trtCacheDir; falls back to CUDA, then CPU, when TensorRT is not available
+    bool useTensorRT = true;
+    bool trtFp16 = true;
+    std::string trtCacheDir;
 };
+
+// Output layout, detected from the output shape when the model is loaded
+//   YOLOV5: [1, anchors, 5 + nc]  cx, cy, w, h, obj, cls...   (score = obj * cls)
+//   YOLOV8: [1, 4 + nc, anchors]  cx, cy, w, h, cls...        (YOLOv8 / YOLO11, no objectness)
+enum class YoloFormat { YOLOV5, YOLOV8 };
 
 class YoloDetector {
 public:
@@ -52,4 +68,12 @@ private:
 
     std::string input_name_;
     std::string output_name_;
+    YoloFormat format_ = YoloFormat::YOLOV5;
+
+public:
+    YoloFormat format() const { return format_; }
+    const std::string& provider() const { return provider_; }
+
+private:
+    std::string provider_ = "CPU";
 };

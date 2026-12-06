@@ -1,12 +1,12 @@
 %% vpng_plot.m
-%  uav_vision_png 拦截过程数据可视化
+%  uav_vision_png 追踪过程数据可视化
 %  运行方式：在 MATLAB 中 cd 到此目录后执行 vpng_plot
-%  数据文件：vpng_intercept_stats.csv（与本脚本同目录）
+%  数据文件：vpng_pursuit_stats.csv（与本脚本同目录）
 
 clear; clc; close all;
 
 %% ========== 1. 读取数据 ==========
-csv_file = fullfile(fileparts(mfilename('fullpath')), 'vpng_intercept_stats.csv');
+csv_file = fullfile(fileparts(mfilename('fullpath')), 'vpng_pursuit_stats.csv');
 if ~exist(csv_file, 'file')
     error('找不到 CSV 文件：%s', csv_file);
 end
@@ -34,43 +34,43 @@ vx      = raw.vx;  vy = raw.vy;  vz = raw.vz;
 V_total = sqrt(vx.^2 + vy.^2 + vz.^2);
 state   = raw.state;
 
-% 命中时刻（dist 最小值）
-[min_dist, idx_hit] = min(dist);
-t_hit = t(idx_hit);
+% 接触时刻（dist 最小值）
+[min_dist, idx_cpa] = min(dist);
+t_cpa = t(idx_cpa);
 
-fprintf('=== 拦截统计 ===\n');
+fprintf('=== 追踪统计 ===\n');
 fprintf('飞行时长：%.2f s\n', t(end));
-fprintf('最近接距离：%.4f m（t=%.2f s）\n', min_dist, t_hit);
-fprintf('最终速度：%.2f m/s\n', V_total(idx_hit));
+fprintf('最近接距离：%.4f m（t=%.2f s）\n', min_dist, t_cpa);
+fprintf('最终速度：%.2f m/s\n', V_total(idx_cpa));
 
 %% ========== 2. 三维轨迹图 ==========
-figure('Name', '三维拦截轨迹', 'NumberTitle', 'off', 'Position', [100 100 800 600]);
+figure('Name', '三维追踪轨迹', 'NumberTitle', 'off', 'Position', [100 100 800 600]);
 
 % NED z 取负转为高度（Up 为正，方便视觉直观）
 plot3(self_y,  self_x,  -self_z,  'b-',  'LineWidth', 1.5); hold on;
 plot3(tgt_y,   tgt_x,   -tgt_z,   'r--', 'LineWidth', 1.5);
 
-% 标注起点、命中点
+% 标注起点、接触点
 plot3(self_y(1),   self_x(1),   -self_z(1),   'bs', 'MarkerSize', 10, 'MarkerFaceColor', 'b');
 plot3(self_y(end), self_x(end), -self_z(end), 'b^', 'MarkerSize', 10, 'MarkerFaceColor', 'cyan');
 plot3(tgt_y(1),    tgt_x(1),    -tgt_z(1),   'rs', 'MarkerSize', 10, 'MarkerFaceColor', 'r');
-plot3(tgt_y(idx_hit), tgt_x(idx_hit), -tgt_z(idx_hit), ...
+plot3(tgt_y(idx_cpa), tgt_x(idx_cpa), -tgt_z(idx_cpa), ...
     'k*', 'MarkerSize', 14, 'LineWidth', 2);
 
-legend('拦截机轨迹', '目标机轨迹', '拦截机起点', '拦截机终点', '目标机起点', '命中点', ...
+legend('追踪机轨迹', '目标机轨迹', '追踪机起点', '追踪机终点', '目标机起点', '接触点', ...
     'Location', 'best');
 xlabel('East (m)'); ylabel('North (m)'); zlabel('Up (m)');
-title(sprintf('三维拦截轨迹  |  最近接距离 = %.3f m', min_dist));
+title(sprintf('三维追踪轨迹  |  最近接距离 = %.3f m', min_dist));
 grid on; axis equal; view(35, 25);
 
 %% ========== 3. 相对距离随时间变化 ==========
 figure('Name', '相对距离', 'NumberTitle', 'off', 'Position', [100 100 900 400]);
 
 plot(t, dist, 'b-', 'LineWidth', 1.8); hold on;
-xline(t_hit, 'r--', sprintf('命中 t=%.2fs', t_hit), 'LineWidth', 1.5, 'FontSize', 10);
+xline(t_cpa, 'r--', sprintf('接触 t=%.2fs', t_cpa), 'LineWidth', 1.5, 'FontSize', 10);
 yline(min_dist, 'k:', sprintf('最近 %.3fm', min_dist), 'LineWidth', 1.2, 'FontSize', 10);
 xlabel('时间 (s)'); ylabel('相对距离 (m)');
-title('拦截机与目标机相对距离');
+title('追踪机与目标机相对距离');
 grid on; ylim([0, max(dist)*1.1]);
 
 %% ========== 4. 速度曲线 ==========
@@ -83,12 +83,12 @@ plot(t, vz, 'b-', 'LineWidth', 1.2);
 plot(t, V_total, 'k-', 'LineWidth', 2);
 legend('vx(N)', 'vy(E)', 'vz(D)', '|V|', 'Location', 'best');
 xlabel('时间 (s)'); ylabel('速度 (m/s)');
-title('拦截机速度（NED）');
+title('追踪机速度（NED）');
 grid on;
 
 subplot(2,1,2);
 plot(t, V_total, 'k-', 'LineWidth', 1.8); hold on;
-xline(t_hit, 'r--', '命中', 'LineWidth', 1.5);
+xline(t_cpa, 'r--', '接触', 'LineWidth', 1.5);
 xlabel('时间 (s)'); ylabel('合速度 (m/s)');
 title('合速度 |V|');
 grid on;
@@ -148,7 +148,7 @@ subplot(1,2,1);
 plot(t, ex, 'b-', 'LineWidth', 1.2); hold on;
 plot(t, ey, 'r-', 'LineWidth', 1.2);
 yline(0, 'k:', 'LineWidth', 1);
-xline(t_hit, 'k--', '命中', 'LineWidth', 1.2);
+xline(t_cpa, 'k--', '接触', 'LineWidth', 1.2);
 legend('ex（水平）', 'ey（垂直）', 'Location', 'best');
 xlabel('时间 (s)'); ylabel('像素误差 (px)');
 title('视场像素误差（相对图像中心）');
@@ -173,19 +173,19 @@ plot(self_y, self_x, 'b-', 'LineWidth', 2); hold on;
 plot(tgt_y,  tgt_x,  'r--','LineWidth', 2);
 plot(self_y(1),      self_x(1),      'bs', 'MarkerSize', 12, 'MarkerFaceColor', 'b');
 plot(tgt_y(1),       tgt_x(1),       'rs', 'MarkerSize', 12, 'MarkerFaceColor', 'r');
-plot(self_y(idx_hit),self_x(idx_hit),'k*', 'MarkerSize', 16, 'LineWidth', 2);
+plot(self_y(idx_cpa),self_x(idx_cpa),'k*', 'MarkerSize', 16, 'LineWidth', 2);
 
-% 画命中半径圆
+% 画接触半径圆
 theta = linspace(0, 2*pi, 100);
-hit_r = min_dist;   % 用实际最近距离画圆
-plot(tgt_y(idx_hit) + hit_r*cos(theta), ...
-     tgt_x(idx_hit) + hit_r*sin(theta), ...
+cpa_r = min_dist;   % 用实际最近距离画圆
+plot(tgt_y(idx_cpa) + cpa_r*cos(theta), ...
+     tgt_x(idx_cpa) + cpa_r*sin(theta), ...
      'k:', 'LineWidth', 1.2);
 
-legend('拦截机', '目标机', '拦截机起点', '目标机起点', ...
-    sprintf('命中点(%.3fm)', min_dist), '最近接圆', 'Location', 'best');
+legend('追踪机', '目标机', '追踪机起点', '目标机起点', ...
+    sprintf('接触点(%.3fm)', min_dist), '最近接圆', 'Location', 'best');
 xlabel('East (m)'); ylabel('North (m)');
-title(sprintf('俯视拦截轨迹  |  最近接 = %.3f m  @  t = %.2f s', min_dist, t_hit));
+title(sprintf('俯视追踪轨迹  |  最近接 = %.3f m  @  t = %.2f s', min_dist, t_cpa));
 axis equal; grid on;
 
 fprintf('\n所有图表已生成完毕。\n');

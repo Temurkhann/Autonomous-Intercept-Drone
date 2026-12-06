@@ -17,11 +17,15 @@ typedef struct Bbox {
 
 class LightTrack {
 public:
-    LightTrack(const char *model_init, const char *model_update);
+    LightTrack(const char *model_init, const char *model_update, bool use_cuda = true);
     ~LightTrack() = default;
 
     void init(const uint8_t *img, Bbox &box, int im_h, int im_w);
     void track(const uint8_t *img);
+
+    // Runs init + track on a synthetic frame so the CUDA provider's lazy setup (cuDNN algo search,
+    // kernel load) happens at startup. Returns the duration of each update call, ms.
+    std::vector<double> warmup(int iterations = 3);
 
     int cls_score_position = 0;   // 本帧实际选中的响应格（加窗惩罚后的峰值，与 bbox 解码同一格）
     float track_score = 0.0f;

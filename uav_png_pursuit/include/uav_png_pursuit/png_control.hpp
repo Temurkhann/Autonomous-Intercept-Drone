@@ -20,13 +20,13 @@
 using namespace px4_msgs::msg;
 using namespace std::chrono_literals;
 
-enum class InterceptState { INIT, TAKEOFF, INTERCEPT, DONE };
+enum class PursuitState { INIT, TAKEOFF, PURSUIT, DONE };
 
-class PngInterceptor : public rclcpp::Node
+class PngPursuer : public rclcpp::Node
 {
 public:
-    PngInterceptor();
-    ~PngInterceptor() = default;
+    PngPursuer();
+    ~PngPursuer() = default;
 
 private:
     // -------- 主控制循环 --------
@@ -34,7 +34,7 @@ private:
 
     void handle_init();
     void handle_takeoff();
-    void handle_intercept();
+    void handle_pursuit();
 
     // -------- 比例导引（与 IBVS 代码相同的角度更新公式）--------
     Eigen::Vector3f compute_png_velocity(const Eigen::Vector3f& target_pos_ned);
@@ -63,8 +63,9 @@ private:
     rclcpp::TimerBase::SharedPtr timer_;
 
     // -------- 状态 --------
-    InterceptState state_{InterceptState::INIT};
+    PursuitState state_{PursuitState::INIT};
     bool offboard_active_{false};
+    uint8_t target_system_{0};   ///< MAVLink system id from vehicle_status
     bool status_received_{false};
     int  nav_state_{-1};     // PX4 nav_state 原始值（14=OFFBOARD）
     int  arming_state_{-1};  // PX4 arming_state 原始值（2=ARMED）
@@ -97,14 +98,14 @@ private:
 
     // -------- 导引参数 --------
     const float N_{4.0f};               // 导引比
-    const float intercept_speed_{8.0f}; // 最大拦截速度 m/s
+    const float pursuit_speed_{8.0f}; // 最大追踪速度 m/s
     const float takeoff_alt_{-5.0f};    // 起飞 NED 高度（与目标一致）
-    const float hit_radius_{0.5f};      // 判定命中距离 m
+    const float reach_radius_{0.5f};      // 判定接触距离 m
     const float dt_{0.05f};             // 控制周期 20Hz
 
     // -------- 数据记录 --------
     std::ofstream csv_file_;
-    std::string   csv_path_;  // 空 = ~/ros2_ws/logs/uav_png_intercept/intercept_data.csv
+    std::string   csv_path_;  // 空 = ~/ros2_ws/logs/uav_png_pursuit/pursuit_data.csv
     GeographicLib::LocalCartesian geo_converter_; // 统一的坐标转换器
     bool origin_set_ = false;
     void save_data_to_csv();

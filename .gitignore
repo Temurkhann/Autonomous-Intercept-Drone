@@ -1,2 +1,10 @@
 # Run logs / CSV written by the nodes (mounted at ~/ros2_ws/logs in the container)
 logs/
+
+# aerial_s_v1 model (exported by uav_vision_dectect/aerial/export_onnx.py; .pt lives outside the repo)
+uav_vision_dectect/model/aerial/
+*.engine
+__pycache__/
+
+# Host-specific docker compose settings (CAMERA_DEV)
+docker/.env

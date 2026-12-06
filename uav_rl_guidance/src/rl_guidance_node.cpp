@@ -1,13 +1,14 @@
 /**
  * rl_guidance_node.cpp
  *
- * 基于强化学习 (GRU 策略) 的视觉制导拦截节点 — C++ 实现
+ * 基于强化学习 (GRU 策略) 的视觉制导追踪节点 — C++ 实现
  * 模型推理使用 ONNX Runtime
  * ── uav_vision_png 的可替换实现
  */
 
 #include "uav_rl_guidance/rl_guidance_node.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -363,9 +364,19 @@ RLGuidanceNode::RLGuidanceNode()
     this->declare_parameter("standby_altitude", -6.0f);
     this->declare_parameter("coast_thresh", 30);
     this->declare_parameter("lost_thresh", 90);
-    this->declare_parameter("hit_radius", 0.8f);
+    this->declare_parameter("reach_radius", 0.8f);
     this->declare_parameter("csv_path", std::string(""));
     this->declare_parameter("bench_test", false);
+    this->declare_parameter("pursuit_confirm_frames", 2);
+    this->declare_parameter("done_action", std::string("land"));
+    this->declare_parameter("launch_on_detect", false);
+    this->declare_parameter("launch_confirm_frames", 3);
+    this->declare_parameter("no_target_rtl_s", 0.0);
+    this->declare_parameter("no_target_action", std::string("land"));
+    this->declare_parameter("abort_on_takeover", true);
+    this->declare_parameter("takeoff_hold_s", 2.0);
+    this->declare_parameter("takeoff_timeout_s", 60.0);
+    this->declare_parameter("takeoff_climb_speed", 1.5);
     this->declare_parameter("dv_angle_max", 1.2f);
 
     // ---- 读取参数 ----
@@ -387,9 +398,32 @@ RLGuidanceNode::RLGuidanceNode()
     k2_yaw_           = static_cast<float>(g_float("k2_yaw"));
     k_ey_             = static_cast<float>(g_float("k_ey"));
     standby_altitude_ = static_cast<float>(g_float("standby_altitude"));
+    pursuit_confirm_frames_ = std::max<int>(0, g_int("pursuit_confirm_frames"));
+    done_action_          = g_str("done_action");
+    if (done_action_ != "land" && done_action_ != "hover") {
+        RCLCPP_WARN(this->get_logger(), "done_action='%s' is not land|hover: using land", done_action_.c_str());
+        done_action_ = "land";
+    }
+    launch_on_detect_     = g_bool("launch_on_detect");
+    launch_confirm_frames_ = std::max<int>(1, g_int("launch_confirm_frames"));
+    no_target_rtl_s_      = g_float("no_target_rtl_s");
+    no_target_action_     = g_str("no_target_action");
+    if (no_target_action_ != "land" && no_target_action_ != "rtl") {
+        RCLCPP_WARN(this->get_logger(), "no_target_action='%s' is not land|rtl: using land", no_target_action_.c_str());
+        no_target_action_ = "land";
+    }
+    abort_on_takeover_    = g_bool("abort_on_takeover");
+    takeoff_hold_s_       = std::max(0.0, g_float("takeoff_hold_s"));
+    takeoff_timeout_s_    = g_float("takeoff_timeout_s");
+    takeoff_climb_speed_  = g_float("takeoff_climb_speed");
+    if (standby_altitude_ > -0.5f) {   // NED z: negative = up; a value above -0.5 would end TAKE_OFF at once / dig into the ground
+        RCLCPP_WARN(this->get_logger(), "standby_altitude=%.2f is not above -0.5 (NED, negative = up): using -1.5",
+                    standby_altitude_);
+        standby_altitude_ = -1.5f;
+    }
     coast_thresh_     = g_int("coast_thresh");
     lost_thresh_      = g_int("lost_thresh");
-    hit_radius_       = static_cast<float>(g_float("hit_radius"));
+    reach_radius_       = static_cast<float>(g_float("reach_radius"));
     csv_path_         = g_str("csv_path");
     dv_angle_max_     = static_cast<float>(g_float("dv_angle_max"));
     std::string model_path = g_str("model_path");
@@ -397,7 +431,7 @@ RLGuidanceNode::RLGuidanceNode()
         model_path = ament_index_cpp::get_package_share_directory("uav_rl_guidance")
                    + "/models/policy.onnx";
     if (csv_path_.empty())
-        csv_path_ = default_log_path("uav_rl_guidance", "rl_intercept_stats.csv");
+        csv_path_ = default_log_path("uav_rl_guidance", "rl_pursuit_stats.csv");
     std::error_code ec;
     std::filesystem::create_directories(std::filesystem::path(csv_path_).parent_path(), ec);
 
@@ -471,7 +505,7 @@ RLGuidanceNode::RLGuidanceNode()
         "/px4_1/fmu/out/vehicle_local_position", qos,
         std::bind(&RLGuidanceNode::local_pos_cb, this, std::placeholders::_1));
     status_sub_ = this->create_subscription<VehicleStatus>(
-        "/px4_1/fmu/out/vehicle_status", qos,
+        "/px4_1/fmu/out/vehicle_status_v1", qos,   // PX4 v1.16 publishes vehicle_status_v1
         std::bind(&RLGuidanceNode::status_cb, this, std::placeholders::_1));
     hover_sub_ = this->create_subscription<HoverThrustEstimate>(
         "/px4_1/fmu/out/hover_thrust_estimate", qos,
@@ -498,11 +532,18 @@ RLGuidanceNode::RLGuidanceNode()
         state_ = RLState::SEARCHING;
         RCLCPP_WARN(this->get_logger(),
             "bench_test=true：跳过起飞，直接 SEARCHING（仅台架调试）");
+    } else if (launch_on_detect_) {
+        state_ = RLState::WAIT_TARGET;
+        RCLCPP_INFO(this->get_logger(),
+            "WAIT_TARGET: on the ground, nothing commanded until the detector confirms a target (%d LOCKED images), "
+            "then arm and climb", launch_confirm_frames_);
     }
+    last_state_ = state_;
+    state_since_s_ = this->now().seconds();
 
     RCLCPP_INFO(this->get_logger(),
-        "RLGuidance 节点已启动 | fallback_png=%d standby=%.1f hit_r=%.1f",
-        fallback_png_, standby_altitude_, hit_radius_);
+        "RLGuidance 节点已启动 | fallback_png=%d standby=%.1f reach_r=%.1f",
+        fallback_png_, standby_altitude_, reach_radius_);
 }
 
 RLGuidanceNode::~RLGuidanceNode()
@@ -526,51 +567,175 @@ RLGuidanceNode::~RLGuidanceNode()
 
 void RLGuidanceNode::control_loop()
 {
+    if (state_ != last_state_) {
+        last_state_ = state_;
+        state_since_s_ = this->now().seconds();
+    }
     switch (state_) {
+    case RLState::WAIT_TARGET: handle_wait_target(); break;
     case RLState::TAKE_OFF:    handle_takeoff(); break;
     case RLState::SEARCHING:   handle_searching(); break;
-    case RLState::INTERCEPT:   handle_intercept_heartbeat(); break;
+    case RLState::PURSUIT:   handle_pursuit_heartbeat(); break;
     case RLState::TRACK_LOST:  handle_track_lost(); break;
     case RLState::DONE:        handle_done(); break;
+    case RLState::ABORTED:     break;   // pilot / failsafe has the vehicle: command nothing
     }
 }
 
 void RLGuidanceNode::handle_takeoff()
 {
-    arm();
-    set_offboard_mode();
+    const double now_s = this->now().seconds();
+    if (takeoff_start_s_ < 0.0) takeoff_start_s_ = now_s;
+
+    // Give up instead of looping forever. Never disarm (it may be airborne): armed -> LAND in place.
+    if (takeoff_timeout_s_ > 0.0 && now_s - takeoff_start_s_ >= takeoff_timeout_s_) {
+        RCLCPP_ERROR(this->get_logger(),
+            "[TAKEOFF] not complete after %.0f s (status=%d local_pos=%d odom=%d armed=%d offboard=%d "
+            "preflight_ok=%d z=%.2f hover_ok=%d): %s", now_s - takeoff_start_s_, status_rx_, local_pos_rx_,
+            odom_rx_, armed_, offboard_active_, preflight_ok_, local_z_, hover_thrust_ok_,
+            armed_ ? "LAND commanded" : "not armed, nothing commanded");
+        if (armed_) publish_vehicle_command(VehicleCommand::VEHICLE_CMD_NAV_LAND);
+        state_ = RLState::ABORTED;
+        return;
+    }
+
+    // The reference comes from PX4 data: wait until it is there and fresh before arming
+    if (!takeoff_ref_init_) {
+        constexpr double kFreshS = 1.0;
+        const bool ok = status_rx_ && now_s - last_status_s_ < kFreshS &&
+                        local_pos_rx_ && now_s - last_local_pos_s_ < kFreshS &&
+                        odom_rx_ && now_s - last_odom_s_ < kFreshS;
+        if (!ok) {
+            RCLCPP_WARN_THROTTLE(this->get_logger(), *this->get_clock(), 2000,
+                "[TAKEOFF] waiting for fresh PX4 vehicle_status / valid vehicle_local_position / vehicle_odometry");
+            return;
+        }
+    }
+    if (!armed_ && !preflight_ok_) {
+        RCLCPP_WARN_THROTTLE(this->get_logger(), *this->get_clock(), 2000,
+            "[TAKEOFF] PX4 preflight checks fail: cannot arm (check QGC / pre_flight_checks)");
+        return;
+    }
+    if (!takeoff_ref_init_) {
+        takeoff_x_ = local_x_;
+        takeoff_y_ = local_y_;
+        takeoff_yaw_ = yaw_;
+        ground_z_ = armed_ ? 0.0f : local_z_;   // ground start: we stand on the ground now
+        takeoff_target_z_ = std::min(ground_z_ + standby_altitude_, local_z_);   // never below the start point
+        takeoff_sp_z_ = local_z_;
+        takeoff_sp_t_ = now_s;
+        takeoff_ref_init_ = true;
+        RCLCPP_INFO(this->get_logger(),
+            "[TAKEOFF] reference latched: x=%.2f y=%.2f yaw=%.0f deg ground_z=%.2f -> target z=%.2f",
+            takeoff_x_, takeoff_y_, takeoff_yaw_ * 180.0f / (float)M_PI, ground_z_, takeoff_target_z_);
+    }
+
+    // Ramp z (follows the measured z until armed, so arming does not start with a step)
+    const double ramp_dt = std::clamp(now_s - takeoff_sp_t_, 0.0, 0.1);
+    takeoff_sp_t_ = now_s;
+    if (takeoff_climb_speed_ <= 0.0) {
+        takeoff_sp_z_ = takeoff_target_z_;
+    } else if (!armed_) {
+        takeoff_sp_z_ = local_z_;
+    } else {
+        const float step = static_cast<float>(takeoff_climb_speed_ * ramp_dt);
+        takeoff_sp_z_ += std::clamp(takeoff_target_z_ - takeoff_sp_z_, -step, step);
+    }
+
+    // Offboard stream first (PX4 refuses the switch without one), arm/offboard requests after ~1 s, every 0.5 s
     publish_offboard_position_mode();
-    publish_position_setpoint(0, 0, standby_altitude_);
+    publish_position_setpoint(takeoff_x_, takeoff_y_, takeoff_sp_z_);
+    if (takeoff_counter_ >= std::min(takeoff_frames_, 50)) ensure_armed_offboard();
 
     if (takeoff_counter_ < takeoff_frames_) {
         takeoff_counter_++;
         return;
     }
 
-    float alt_err = std::abs(local_z_ - standby_altitude_);
-    if (hover_thrust_ok_ && alt_err < 0.5f) {
-        RCLCPP_INFO(this->get_logger(),
-            "→ 起飞完成 z=%.2f，进入 SEARCHING", local_z_);
-        state_ = RLState::SEARCHING;
+    // Done = armed and inside the 0.5 m band continuously for a hold time (a pass-through must not end it).
+    // Without a converged hover-thrust estimate (topic missing / airborne start) the full hold is required
+    // instead of waiting for it forever.
+    if (armed_ && std::abs(local_z_ - takeoff_target_z_) < 0.5f) {
+        if (takeoff_alt_ok_since_ < 0.0) takeoff_alt_ok_since_ = now_s;
+    } else {
+        takeoff_alt_ok_since_ = -1.0;
     }
+    const double need_hold_s = hover_thrust_ok_ ? std::min(takeoff_hold_s_, 0.5) : takeoff_hold_s_;
+    if (takeoff_alt_ok_since_ >= 0.0 && now_s - takeoff_alt_ok_since_ >= need_hold_s) {
+        RCLCPP_INFO(this->get_logger(), "→ 起飞完成 z=%.2f (%.1f m AGL)，进入 SEARCHING",
+                    local_z_, ground_z_ - local_z_);
+        state_ = RLState::SEARCHING;
+    } else {
+        RCLCPP_INFO_THROTTLE(this->get_logger(), *this->get_clock(), 1000,
+            "[TAKEOFF] z=%.2f/%.2f armed=%d offboard=%d hover_ok=%d hold=%.1f/%.1f s",
+            local_z_, takeoff_target_z_, armed_, offboard_active_, hover_thrust_ok_,
+            takeoff_alt_ok_since_ >= 0.0 ? now_s - takeoff_alt_ok_since_ : 0.0, need_hold_s);
+    }
+}
+
+// launch_on_detect: nothing is published (PX4 keeps its own mode) until the detector has confirmed a target
+void RLGuidanceNode::handle_wait_target()
+{
+    if (lock_streak_ < launch_confirm_frames_) {
+        RCLCPP_INFO_THROTTLE(this->get_logger(), *this->get_clock(), 3000,
+            "[WAIT_TARGET] on the ground, waiting for a target (%d/%d LOCKED images), PX4 %s%s",
+            lock_streak_, launch_confirm_frames_, status_rx_ ? "connected" : "NOT CONNECTED",
+            status_rx_ && !preflight_ok_ && !armed_ ? " (preflight checks failing)" : "");
+        return;
+    }
+    if (!status_rx_ || !local_pos_rx_) {
+        RCLCPP_WARN_THROTTLE(this->get_logger(), *this->get_clock(), 2000,
+            "[WAIT_TARGET] target confirmed but no PX4 %s yet: not launching",
+            !status_rx_ ? "vehicle_status" : "valid local position");
+        return;
+    }
+    if (!armed_ && !preflight_ok_) {
+        RCLCPP_WARN_THROTTLE(this->get_logger(), *this->get_clock(), 2000,
+            "[WAIT_TARGET] target confirmed but PX4 preflight checks fail: cannot arm (check QGC / pre_flight_checks)");
+        return;
+    }
+    RCLCPP_INFO(this->get_logger(),
+        "[WAIT_TARGET] target confirmed (%d LOCKED images): LAUNCH -> arm, offboard, climb to %.1f m AGL",
+        lock_streak_, -standby_altitude_);
+    takeoff_counter_ = 0;
+    takeoff_ref_init_ = false;
+    takeoff_start_s_ = -1.0;
+    takeoff_alt_ok_since_ = -1.0;
+    state_ = RLState::TAKE_OFF;
+}
+
+// SEARCHING / TRACK_LOST longer than no_target_rtl_s: hand the vehicle to PX4 (land in place or RTL)
+bool RLGuidanceNode::no_target_timeout()
+{
+    if (no_target_rtl_s_ <= 0.0) return false;
+    const double in_state = this->now().seconds() - state_since_s_;
+    if (in_state < no_target_rtl_s_) return false;
+    const bool land = no_target_action_ == "land";
+    publish_vehicle_command(land ? VehicleCommand::VEHICLE_CMD_NAV_LAND
+                                 : VehicleCommand::VEHICLE_CMD_NAV_RETURN_TO_LAUNCH);
+    char buf[128];
+    std::snprintf(buf, sizeof(buf), "no target for %.1f s (no_target_rtl_s=%.1f): %s commanded",
+                  in_state, no_target_rtl_s_, land ? "LAND" : "RTL");
+    abort_guidance(buf);
+    return true;
 }
 
 void RLGuidanceNode::handle_searching()
 {
+    if (no_target_timeout()) return;
     publish_offboard_velocity_mode();
     publish_velocity_setpoint(0, 0, 0, 0);
-    // 检测回调切换到 INTERCEPT
+    // 检测回调切换到 PURSUIT
 }
 
-void RLGuidanceNode::handle_intercept_heartbeat()
+void RLGuidanceNode::handle_pursuit_heartbeat()
 {
     // 50 Hz: 心跳 + 丢失分级; 速度指令由 20 Hz policy_tick 更新 coast 缓存
-    arm();
-    set_offboard_mode();
+    ensure_armed_offboard();
 
     if (lost_frames_ >= lost_thresh_) {
         RCLCPP_WARN(this->get_logger(),
-            "[INTERCEPT] 目标长时间丢失 lost=%d，切换 TRACK_LOST", lost_frames_);
+            "[PURSUIT] 目标长时间丢失 lost=%d，切换 TRACK_LOST", lost_frames_);
         state_ = RLState::TRACK_LOST;
         return;
     }
@@ -581,15 +746,32 @@ void RLGuidanceNode::handle_intercept_heartbeat()
 
 void RLGuidanceNode::handle_track_lost()
 {
+    if (no_target_timeout()) return;
     // 制动 + 慢旋搜索
     float yaw_rate = (std::abs(coast_yaw_) > 0.01f) ? coast_yaw_ : search_yaw_rate_;
     publish_offboard_velocity_mode();
     publish_velocity_setpoint(0, 0, 0, yaw_rate);
-    // 检测回调恢复 INTERCEPT
+    // 检测回调恢复 PURSUIT
 }
 
 void RLGuidanceNode::handle_done()
 {
+    // Contact: brake and keep offboard alive, then (done_action=land) hand the vehicle to PX4 LAND. The command is
+    // repeated every 0.5 s until PX4 has left offboard / disarmed, then the node stops commanding (ABORTED)
+    if (done_action_ == "land") {
+        if (!offboard_active_ || !armed_) {
+            RCLCPP_INFO(this->get_logger(), "[DONE] PX4 left offboard (LAND active / disarmed): guidance stopped");
+            state_ = RLState::ABORTED;
+            return;
+        }
+        const double now_s = this->now().seconds();
+        if (now_s - last_arm_cmd_s_ >= 0.5) {
+            last_arm_cmd_s_ = now_s;
+            publish_vehicle_command(VehicleCommand::VEHICLE_CMD_NAV_LAND);
+            RCLCPP_INFO_THROTTLE(this->get_logger(), *this->get_clock(), 2000,
+                "[DONE] contact: LAND commanded (done_action=land)");
+        }
+    }
     publish_offboard_velocity_mode();
     publish_velocity_setpoint(0, 0, 0, 0);
 }
@@ -600,7 +782,7 @@ void RLGuidanceNode::handle_done()
 
 void RLGuidanceNode::policy_tick()
 {
-    if (state_ != RLState::INTERCEPT) return;
+    if (state_ != RLState::PURSUIT) return;
 
     auto det = detect_;
     if (!det.has_value() && lost_frames_ < coast_thresh_) {
@@ -671,6 +853,9 @@ void RLGuidanceNode::policy_tick()
 
 void RLGuidanceNode::detect_cb(const RectMsg::SharedPtr msg)
 {
+    // Consecutive LOCKED images (detector-confirmed target); only the launch_on_detect gate uses it
+    if (msg->status != RectMsg::STATUS_LOCKED) lock_streak_ = 0;
+    else lock_streak_++;
     if (msg->width == -1) {
         detect_ = std::nullopt;
         lost_frames_++;
@@ -681,21 +866,24 @@ void RLGuidanceNode::detect_cb(const RectMsg::SharedPtr msg)
             static_cast<int>(msg->width), static_cast<int>(msg->height));
         lost_frames_ = 0;
 
-        if (state_ == RLState::SEARCHING) {
-            RCLCPP_INFO(this->get_logger(), "→ 视觉检测到目标，进入 INTERCEPT");
+        // A bbox is also published while the detector only predicts it (STATUS_LOST) or right after a single
+        // detection: start / resume the pursuit only on a confirmed lock
+        const bool confirmed = pursuit_confirm_frames_ <= 0 || lock_streak_ >= pursuit_confirm_frames_;
+        if (state_ == RLState::SEARCHING && confirmed) {
+            RCLCPP_INFO(this->get_logger(), "→ 视觉检测到目标，进入 PURSUIT");
             // 重置策略 & PNG 状态
             gru_hidden_.fill(0);
             has_los_ = false;
             feat_age_ = 0;
             png_reset();
-            state_ = RLState::INTERCEPT;
-        } else if (state_ == RLState::TRACK_LOST) {
-            RCLCPP_INFO(this->get_logger(), "→ 目标重新出现，恢复 INTERCEPT");
+            state_ = RLState::PURSUIT;
+        } else if (state_ == RLState::TRACK_LOST && confirmed) {
+            RCLCPP_INFO(this->get_logger(), "→ 目标重新出现，恢复 PURSUIT");
             gru_hidden_.fill(0);
             has_los_ = false;
             feat_age_ = 0;
             png_reset();
-            state_ = RLState::INTERCEPT;
+            state_ = RLState::PURSUIT;
         }
     }
     total_detect_frames_++;
@@ -705,6 +893,8 @@ void RLGuidanceNode::odom_cb(const VehicleOdometry::SharedPtr msg)
 {
     quat_to_euler(msg->q[0], msg->q[1], msg->q[2], msg->q[3],
                   roll_, pitch_, yaw_);
+    odom_rx_ = true;
+    last_odom_s_ = this->now().seconds();
 }
 
 void RLGuidanceNode::local_pos_cb(const VehicleLocalPosition::SharedPtr msg)
@@ -712,13 +902,33 @@ void RLGuidanceNode::local_pos_cb(const VehicleLocalPosition::SharedPtr msg)
     vx_ = msg->vx;
     vy_ = msg->vy;
     vz_ = msg->vz;
+    local_x_ = msg->x;
+    local_y_ = msg->y;
     local_z_ = msg->z;
+    local_pos_rx_ = msg->xy_valid && msg->z_valid;
+    last_local_pos_s_ = this->now().seconds();
 }
 
 void RLGuidanceNode::status_cb(const VehicleStatus::SharedPtr msg)
 {
     offboard_active_ =
         (msg->nav_state == VehicleStatus::NAVIGATION_STATE_OFFBOARD);
+    const bool arm = (msg->arming_state == VehicleStatus::ARMING_STATE_ARMED);
+    if (offboard_active_ && arm) offboard_engaged_ = true;
+    // The pilot switched mode / hit the kill switch, or PX4 entered a failsafe: never fight it by re-arming or
+    // forcing offboard again
+    if (abort_on_takeover_ && offboard_engaged_ && (!offboard_active_ || !arm) && state_ != RLState::ABORTED &&
+        state_ != RLState::WAIT_TARGET && !(state_ == RLState::DONE && done_action_ == "land")) {
+        char buf[160];
+        std::snprintf(buf, sizeof(buf), "PX4 left offboard control (nav_state=%d armed=%d%s): pilot / failsafe "
+                      "has the vehicle", (int)msg->nav_state, (int)arm, msg->failsafe ? " failsafe" : "");
+        abort_guidance(buf);
+    }
+    armed_ = arm;
+    preflight_ok_ = msg->pre_flight_checks_pass;
+    status_rx_ = true;
+    last_status_s_ = this->now().seconds();
+    if (msg->system_id != 0) target_system_ = msg->system_id;
 }
 
 void RLGuidanceNode::hover_cb(const HoverThrustEstimate::SharedPtr msg)
@@ -776,6 +986,23 @@ void RLGuidanceNode::arm()
         VehicleCommand::VEHICLE_CMD_COMPONENT_ARM_DISARM, 1.0f);
 }
 
+void RLGuidanceNode::ensure_armed_offboard()
+{
+    if (armed_ && offboard_active_) return;
+    const double now_s = this->now().seconds();
+    if (now_s - last_arm_cmd_s_ < 0.5) return;
+    last_arm_cmd_s_ = now_s;
+    if (!armed_) arm();
+    if (!offboard_active_) set_offboard_mode();
+}
+
+void RLGuidanceNode::abort_guidance(const std::string& reason)
+{
+    RCLCPP_ERROR(this->get_logger(), "[ABORT] %s -> guidance stopped, no further commands (restart the node "
+                 "to fly again)", reason.c_str());
+    state_ = RLState::ABORTED;
+}
+
 void RLGuidanceNode::set_offboard_mode()
 {
     publish_vehicle_command(
@@ -823,11 +1050,12 @@ void RLGuidanceNode::publish_velocity_setpoint(
 
 void RLGuidanceNode::publish_vehicle_command(uint16_t command, float p1, float p2)
 {
+    if (target_system_ == 0) return;   // PX4 system id unknown until vehicle_status_v1 arrives
     VehicleCommand msg{};
     msg.param1           = p1;
     msg.param2           = p2;
     msg.command          = command;
-    msg.target_system    = 2;    // px4_1 (Instance 1 → DDS key 2)
+    msg.target_system    = target_system_;
     msg.target_component = 1;
     msg.source_system    = 1;
     msg.source_component = 1;
@@ -855,9 +1083,9 @@ void RLGuidanceNode::publish_debug_data(float los_v, float los_z,
 //  CSV 统计
 // ============================================================
 
-void RLGuidanceNode::save_stats_to_csv(bool just_hit)
+void RLGuidanceNode::save_stats_to_csv(bool just_reached)
 {
-    (void)just_hit;
+    (void)just_reached;
 
     if (!csv_file_.is_open()) {
         csv_file_.open(csv_path_);
@@ -876,22 +1104,22 @@ void RLGuidanceNode::save_stats_to_csv(bool just_hit)
 
     // 距离计算（纯统计用）
     double dist = -1.0;
-    bool just_hit_local = false;
+    bool just_reached_local = false;
     if (target_pos_ok_ && gps_origin_set_) {
         dist = (self_pos_stats_ - target_pos_stats_).norm();
         if (dist < min_distance_) min_distance_ = dist;
-        if (dist < hit_radius_ && !hit_recorded_) {
-            hit_recorded_ = true;
-            just_hit_local = true;
+        if (dist < reach_radius_ && !contact_recorded_) {
+            contact_recorded_ = true;
+            just_reached_local = true;
             RCLCPP_WARN(this->get_logger(),
-                "★ [统计] 检测到命中！真实距离=%.3f m (统计专用)", dist);
-            state_ = RLState::DONE;
+                "★ [统计] 检测到接触！真实距离=%.3f m (统计专用)", dist);
+            if (state_ != RLState::ABORTED) state_ = RLState::DONE;
         }
     }
 
     // 节流：每 2 次写一行
     csv_counter_++;
-    if (csv_counter_ % 2 != 0 && !just_hit_local) return;
+    if (csv_counter_ % 2 != 0 && !just_reached_local) return;
 
     float sp_x = self_pos_stats_(0), sp_y = self_pos_stats_(1), sp_z = self_pos_stats_(2);
     float tp_x = target_pos_stats_(0), tp_y = target_pos_stats_(1), tp_z = target_pos_stats_(2);

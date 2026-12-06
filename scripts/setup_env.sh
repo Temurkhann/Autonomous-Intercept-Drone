@@ -1,27 +1,25 @@
 #!/usr/bin/env bash
 # =======================================================
-# Environment setup for Autonomous-Intercept-Drone (simulation only)
+# Environment setup for Autonomous-Intercept-Drone
 #
 # Installs, skipping anything already present:
 #   1. ROS 2 Humble (ros-base + dev tools)
-#   2. Gazebo Harmonic + ros_gz for Humble (ros-humble-ros-gzharmonic,
-#      the non-default Humble/Harmonic pairing from packages.osrfoundation.org)
-#   3. System libraries the workspace needs (GeographicLib, Eigen, OpenCV ...)
-#   4. Micro-XRCE-DDS Agent
-#   5. ONNX Runtime (CPU by default, --gpu for the CUDA build) into
+#   2. System libraries the workspace needs (GeographicLib, Eigen, OpenCV ...)
+#   3. Micro-XRCE-DDS Agent
+#   4. ONNX Runtime (CPU by default, --gpu for the CUDA build) into
 #      /usr/local/lib and /usr/local/include
-#   6. PX4-Autopilot v1.16.2 via scripts/setup_px4.sh (SITL only)
 #
 # Supported OS: Ubuntu 22.04 only (ROS 2 Humble). On other releases use the
 # Docker image instead, see docs/DOCKER.md.
 #
 # Usage:
-#   scripts/setup_env.sh [--gpu] [--no-px4 | --px4-only] [--px4-dir DIR]
+#   scripts/setup_env.sh [--gpu]
 #
 #   --gpu        install the CUDA build of ONNX Runtime (needs CUDA 12 + cuDNN 9)
-#   --no-px4     install everything except PX4-Autopilot
-#   --px4-only   only clone/set up/build PX4-Autopilot
-#   --px4-dir    PX4 checkout location (default: ~/PX4-Autopilot)
+#
+# PX4 itself runs on the flight controller; the nodes talk to it through the XRCE Agent.
+# On aarch64 (Raspberry Pi 5 onboard computer): CPU ONNX Runtime for aarch64, camera tools
+# (v4l-utils, GStreamer).
 #
 # Uses sudo when not run as root.
 # =======================================================
@@ -32,21 +30,20 @@ XRCE_AGENT_VERSION=v2.4.3
 ORT_VERSION=1.20.1
 
 USE_GPU=0
-DO_SYSTEM=1
-DO_PX4=1
-PX4_DIR="${HOME}/PX4-Autopilot"
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --gpu)       USE_GPU=1 ;;
-        --no-px4)    DO_PX4=0 ;;
-        --px4-only)  DO_SYSTEM=0 ;;
-        --px4-dir)   PX4_DIR="$2"; shift ;;
-        -h|--help)   sed -n '2,27p' "$0"; exit 0 ;;
+        -h|--help)   sed -n '2,24p' "$0"; exit 0 ;;
         *) echo "Unknown option: $1" >&2; exit 2 ;;
     esac
     shift
 done
+
+ARCH=$(uname -m)
+if [[ ${ARCH} == aarch64 ]]; then
+    [[ ${USE_GPU} -eq 1 ]] && { echo "--gpu: no CUDA ONNX Runtime for aarch64 (Raspberry Pi)" >&2; exit 2; }
+fi
 
 if [[ "$(id -u)" -eq 0 ]]; then SUDO=""; else SUDO="sudo"; fi
 export DEBIAN_FRONTEND=noninteractive
@@ -96,27 +93,7 @@ install_ros() {
 }
 
 # -------------------------------------------------------
-# 2. Gazebo Harmonic + ros_gz (Humble/Harmonic pairing)
-# -------------------------------------------------------
-install_gazebo() {
-    log "Gazebo Harmonic + ros-${ROS_DISTRO}-ros-gzharmonic"
-    if dpkg -s gz-harmonic >/dev/null 2>&1 && dpkg -s ros-${ROS_DISTRO}-ros-gzharmonic >/dev/null 2>&1; then
-        skip "already installed"
-        return
-    fi
-    if [[ ! -f /etc/apt/sources.list.d/gazebo-stable.list ]]; then
-        $SUDO curl -fsSL https://packages.osrfoundation.org/gazebo.gpg \
-            -o /usr/share/keyrings/pkgs-osrf-archive-keyring.gpg
-        echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/pkgs-osrf-archive-keyring.gpg] http://packages.osrfoundation.org/gazebo/ubuntu-stable ${VERSION_CODENAME} main" \
-            | $SUDO tee /etc/apt/sources.list.d/gazebo-stable.list >/dev/null
-    fi
-    $SUDO apt-get update
-    # ros-humble-ros-gzharmonic comes from the OSRF repo, not packages.ros.org
-    apt_install gz-harmonic ros-${ROS_DISTRO}-ros-gzharmonic
-}
-
-# -------------------------------------------------------
-# 3. Workspace system dependencies
+# 2. Workspace system dependencies
 # -------------------------------------------------------
 install_workspace_deps() {
     log "Workspace dependencies"
@@ -124,13 +101,15 @@ install_workspace_deps() {
         build-essential cmake git wget unzip
         libeigen3-dev libgeographic-dev geographiclib-tools
         libopencv-dev python3-opencv python3-numpy python3-pip
-        apache2-utils psmisc procps        # rotatelogs, killall, pgrep: used by run_swarm.sh
+        apache2-utils psmisc procps        # killall, pgrep
         ros-${ROS_DISTRO}-cv-bridge
         ros-${ROS_DISTRO}-ament-index-cpp
         ros-${ROS_DISTRO}-ament-index-python
         ros-${ROS_DISTRO}-launch-ros
         ros-${ROS_DISTRO}-image-transport
     )
+    # uav_camera: USB (V4L2) and GStreamer sources (libcamerasrc for the Pi CSI camera comes with libcamera)
+    pkgs+=(v4l-utils gstreamer1.0-tools gstreamer1.0-plugins-base gstreamer1.0-plugins-good)
     local missing=()
     for p in "${pkgs[@]}"; do
         dpkg -s "$p" >/dev/null 2>&1 || missing+=("$p")
@@ -144,7 +123,7 @@ install_workspace_deps() {
 }
 
 # -------------------------------------------------------
-# 4. Micro-XRCE-DDS Agent
+# 3. Micro-XRCE-DDS Agent
 # -------------------------------------------------------
 install_xrce_agent() {
     log "Micro-XRCE-DDS Agent ${XRCE_AGENT_VERSION}"
@@ -164,10 +143,11 @@ install_xrce_agent() {
 }
 
 # -------------------------------------------------------
-# 5. ONNX Runtime -> /usr/local/{lib,include}
+# 4. ONNX Runtime -> /usr/local/{lib,include}
 # -------------------------------------------------------
 install_onnxruntime() {
     local variant="cpu" pkg="onnxruntime-linux-x64-${ORT_VERSION}"
+    [[ ${ARCH} == aarch64 ]] && pkg="onnxruntime-linux-aarch64-${ORT_VERSION}"
     if [[ ${USE_GPU} -eq 1 ]]; then
         variant="gpu"; pkg="onnxruntime-linux-x64-gpu-${ORT_VERSION}"
     fi
@@ -197,31 +177,40 @@ install_onnxruntime() {
     rm -rf "${tmp}"
 }
 
-# -------------------------------------------------------
-# 6. PX4-Autopilot
-# -------------------------------------------------------
-install_px4() {
-    "$(dirname "$(readlink -f "$0")")/setup_px4.sh" --px4-dir "${PX4_DIR}"
+# TensorRT runtime for the ONNX Runtime TensorRT provider (YOLO in FP16, engine cached on disk).
+# ORT 1.20 GPU is built against TensorRT 10.4; the CUDA apt repo of the nvidia/cuda base image has it.
+# Without it the detector falls back to the CUDA provider.
+TRT_VERSION=10.4.0.26-1+cuda12.6
+install_tensorrt() {
+    [[ ${USE_GPU} -eq 1 ]] || return 0
+    log "TensorRT ${TRT_VERSION} (runtime libs)"
+    if ldconfig -p | grep -q 'libnvinfer.so.10'; then
+        skip "already installed"
+        return
+    fi
+    if ! apt-cache madison libnvinfer10 2>/dev/null | grep -qF "${TRT_VERSION}"; then
+        echo "    [warn] libnvinfer10=${TRT_VERSION} not in apt sources (needs the CUDA apt repo):" \
+             "the detector will use the CUDA provider."
+        return
+    fi
+    $SUDO apt-get install -y --no-install-recommends \
+        libnvinfer10=${TRT_VERSION} libnvinfer-plugin10=${TRT_VERSION} libnvonnxparsers10=${TRT_VERSION}
+    $SUDO apt-mark hold libnvinfer10 libnvinfer-plugin10 libnvonnxparsers10
 }
 
 # -------------------------------------------------------
-# 7. Shell setup
+# 5. Shell setup
 # -------------------------------------------------------
 setup_bashrc() {
     local line="source /opt/ros/${ROS_DISTRO}/setup.bash"
     grep -qxF "${line}" "${HOME}/.bashrc" 2>/dev/null || echo "${line}" >> "${HOME}/.bashrc"
 }
 
-if [[ ${DO_SYSTEM} -eq 1 ]]; then
-    install_ros
-    install_gazebo
-    install_workspace_deps
-    install_xrce_agent
-    install_onnxruntime
-fi
-if [[ ${DO_PX4} -eq 1 ]]; then
-    install_px4
-fi
+install_ros
+install_workspace_deps
+install_xrce_agent
+install_onnxruntime
+install_tensorrt
 setup_bashrc
 
 log "Done"

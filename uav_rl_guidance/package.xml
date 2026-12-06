@@ -4,7 +4,7 @@
   <name>uav_rl_guidance</name>
   <version>0.2.0</version>
   <description>
-    Learned guidance law (GRU policy) for vision-based UAV interception — C++ implementation.
+    Learned guidance law (GRU policy) for vision-based UAV pursuit — C++ implementation.
     Uses ONNX Runtime for model inference (zero PyTorch dependency).
     Drop-in replacement for uav_vision_png: same topics, same state machine,
     same CSV statistics format. Built-in PNG fallback on policy anomaly (watchdog)

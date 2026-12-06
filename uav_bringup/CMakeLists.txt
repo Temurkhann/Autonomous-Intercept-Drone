@@ -7,4 +7,12 @@ install(DIRECTORY launch/
   DESTINATION share/${PROJECT_NAME}/launch
 )
 
+install(DIRECTORY config/
+  DESTINATION share/${PROJECT_NAME}/config
+)
+
+install(PROGRAMS scripts/telegram_status.py
+  DESTINATION lib/${PROJECT_NAME}
+)
+
 ament_package()

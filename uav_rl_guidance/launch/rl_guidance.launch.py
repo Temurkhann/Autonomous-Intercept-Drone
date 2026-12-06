@@ -11,6 +11,7 @@ from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
+from launch_ros.parameter_descriptions import ParameterValue
 
 
 def generate_launch_description():
@@ -22,8 +23,16 @@ def generate_launch_description():
                               description="true = 全程 PNG 基线（A/B 对比）"),
         DeclareLaunchArgument("bench_test", default_value="false",
                               description="true = 跳过起飞，直接 SEARCHING（台架调试）"),
+        DeclareLaunchArgument("launch_on_detect", default_value="false",
+                              description="true = 地面等待，检测器确认目标后才解锁起飞"),
+        DeclareLaunchArgument("no_target_rtl_s", default_value="0.0",
+                              description="SEARCHING/TRACK_LOST 超时后降落/返航并停止 (s)，0 = 不超时"),
+        DeclareLaunchArgument("no_target_action", default_value="land",
+                              description="no_target_rtl_s 超时后的动作: 'land' | 'rtl'"),
+        # camera / board profile loaded after params.yaml; default = params.yaml again (no change)
+        DeclareLaunchArgument("extra_params", default_value=params),
         DeclareLaunchArgument("csv_path", default_value="",
-                              description="空 = ~/ros2_ws/logs/uav_rl_guidance/rl_intercept_stats.csv"),
+                              description="空 = ~/ros2_ws/logs/uav_rl_guidance/rl_pursuit_stats.csv"),
         Node(
             package="uav_rl_guidance",
             executable="uav_rl_guidance",
@@ -31,9 +40,13 @@ def generate_launch_description():
             output="screen",
             parameters=[
                 params,
+                LaunchConfiguration("extra_params"),
                 {"fallback_png": LaunchConfiguration("fallback_png"),
                  "bench_test": LaunchConfiguration("bench_test"),
-                 "csv_path": LaunchConfiguration("csv_path")},
+                 "csv_path": LaunchConfiguration("csv_path"),
+                 "launch_on_detect": ParameterValue(LaunchConfiguration("launch_on_detect"), value_type=bool),
+                 "no_target_rtl_s": ParameterValue(LaunchConfiguration("no_target_rtl_s"), value_type=float),
+                 "no_target_action": ParameterValue(LaunchConfiguration("no_target_action"), value_type=str)},
             ],
         ),
     ])

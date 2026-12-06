@@ -53,9 +53,12 @@ include_directories(
 add_executable(uav_vision_dectect
         ./src/main.cpp
         ./src/uav_topic_subscrib.cpp
-        ./src/uav_control.cpp
         ./src/LightTrack.cpp
         src/yolo_detector.cpp
+        src/aerial_detector.cpp
+        src/target_verifier.cpp
+        src/target_kf3d.cpp
+        src/motion_refiner.cpp
 )
 
 # CUDA / shared provider libraries only exist in the GPU build of ONNX Runtime
@@ -84,12 +87,20 @@ ament_target_dependencies(uav_vision_dectect
     uav_common_msg
 )
 
+# C++ AerialDetector on image files (offline check of the exported model)
+add_executable(aerial_detect_cli src/aerial_detect_cli.cpp src/aerial_detector.cpp)
+target_link_libraries(aerial_detect_cli ${OpenCV_LIBS} ${ONNXRUNTIME_LIBS})
+
 install(TARGETS
         uav_vision_dectect
+        aerial_detect_cli
         DESTINATION lib/${PROJECT_NAME}
 )
 
 install(DIRECTORY model/
         DESTINATION share/${PROJECT_NAME}/model
+)
+install(DIRECTORY config/
+        DESTINATION share/${PROJECT_NAME}/config
 )
 

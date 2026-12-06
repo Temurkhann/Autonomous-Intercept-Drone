@@ -1,0 +1,240 @@
+# uav_vision_dectect parameters: YOLO detection every frame + Kalman filter track.
+# Defaults below match the values compiled into uav_topic_subscrib.hpp; a parameter
+# missing here keeps its compiled default. Model path, headless and log_dir are set
+# by the launch file.
+#
+# States: NONE (no track, full-frame search) -> TRACKING (detection matched)
+#         -> LOST (1..lost_max_misses misses, Kalman prediction published)
+#         -> SEARCH (full-frame search, matched against the prediction)
+#         -> NONE (more than search_max_misses misses, track deleted)
+uav_vision_dectect:
+  ros__parameters:
+    # ---- Detector backend ----
+    # aerial = aerial_s_v1 (Ultralytics YOLO26s, 4 classes, src/aerial_detector.cpp)
+    # yolo   = old 1-class YOLOv5 (yolo_model_path, poligon_ft_v2), kept for A/B comparison
+    detector_backend: aerial
+    # aerial_s_v1: trained at 640, run at 640 on the same ROI / tile crops as YOLO (a 1280 input
+    # would upscale the 640 crops 2x). Exported ONNX (aerial/export_onnx.py) is installed with the
+    # package; "" = share/uav_vision_dectect/model/aerial/aerial_s_v1.onnx. aerial_pt_path is read by
+    # the Python AerialDetector only (aerial/aerial_detector.py)
+    aerial_model_path: ""
+    aerial_pt_path: /home/temurkhan/Desktop/Projects/models/aerial_s_v1.pt
+    aerial_imgsz: 640
+    # detector-side floor; the det_*_thresh values below still apply on top (det_track_thresh 0.25
+    # is then effectively 0.3 with this backend)
+    aerial_conf: 0.3
+    aerial_iou: 0.45            # NMS IoU, used only if the exported model has no built-in NMS
+    aerial_class_names: [drone, bird, helicopter, airplane]
+    # classes handed to the tracker as the target; other classes are only counted and logged
+    # (detector_frames.csv n_other / other_cls, model_report.json)
+    aerial_target_classes: [0]
+    # Per-box drone score (%), from the drone class sigmoid of the box's own anchor; the class scores are
+    # independent, so "not a drone" is never 100 - drone_pct. Verdict: DRONE at drone_pct >= aerial_drone_pct_min,
+    # NOANIQ from aerial_uncertain_pct_min, else DRONE EMAS. Label / log / overlay only: the filtering above
+    # and what reaches the tracker do not change (detector_dets.csv, model_report.json, aerial/eval_scores.py)
+    aerial_drone_pct_min: 50.0
+    aerial_uncertain_pct_min: 30.0
+
+    # ---- Detection ----
+    det_conf_thresh: 0.4        # drop detections below this confidence (YOLO itself cuts at 0.4)
+    det_init_thresh: 0.5       # confidence needed to start a new track from NONE (aerial: was 0.6, val calibration + webcam A/B 2026-12-03 favour lower)
+    # TRACKING / LOST: detections inside the prediction gate need only this confidence.
+    # Close in, with the target against the ground, YOLO scores 0.2-0.4 and the 0.4 cut
+    # broke the track at ~11 m (run 20261031_125250). YOLO's own threshold = min of the two.
+    det_track_thresh: 0.25
+
+    # ---- LightTrack bridge (single-object tracker for YOLO misses) ----
+    # Every YOLO match with conf >= sot_template_thresh refreshes the template. When YOLO misses
+    # while a track exists, LightTrack searches around the Kalman prediction; its box is used as a
+    # measurement (status stays LOCKED) if score >= sot_min_score, the response peak did not jump,
+    # the centre is within 1.5 box sizes of the prediction and the area changed < 2.5x.
+    # At most sot_max_frames consecutive LightTrack-only frames, then the template is dropped.
+    sot_enable: true
+    sot_min_score: 0.55
+    sot_template_thresh: 0.4
+    sot_max_frames: 300         # 5 s at 60 fps (run 20261031_134552: 45 frames @30 dropped a correct track at 14 m)
+    sot_conf: 0.5               # equivalent confidence of a LightTrack box in the Kalman update
+    # max(w,h) of a LightTrack box must stay within [1/g, g] x the YOLO box the template came from.
+    # Checked against the prediction only, the box ratcheted 53 -> 700 px on the background with
+    # score ~1.0 for 5 s and guidance went TERMINAL at an estimated 0.5 m (run 20261031_151229)
+    sot_max_growth: 1.6
+    # Closing in, the bound widens to sot_max_growth * exp(rate * t) (rate = Kalman d(ln size)/dt
+    # at the last YOLO template, so the LightTrack boxes cannot ratchet it), at most this. Below
+    # 10 m the target grows x1.2-1.5 per frame: 39 -> 70 px in 0.6 s was rejected at 1.6 (run 20261101_062614)
+    sot_max_growth_closing: 3.0
+    # rejected LightTrack boxes tolerated in a row before the template is dropped (was 0: one
+    # rejection dropped it for good and the track died a few frames later)
+    sot_retry_frames: 3
+    sot_retry_min_px: 20        # retries only when the template or the predicted box is >= this size (px); smaller: drop on the first rejection
+    sot_max_box_frac: 0.4       # reject LightTrack boxes larger than this fraction of the frame
+    det_max_box_frac: 0.0       # no new track from a box wider/taller than this fraction of the frame; 0 = off (0.25 rejected the real close-up drone of DroneTest2)
+    det_tile_artifact_px: 600   # no new track from a box >= this px in both w and h (640 px tile artifact, empty scenes); 0 = off
+    # reject LightTrack boxes whose w/h differs > this factor from the template's, and boxes
+    # clipped by the frame edge (a 40x8 strip on the bottom edge scored 0.95, run 20261031_183637)
+    sot_max_aspect_change: 2.0
+
+    # ---- Training frame dump (off when empty) ----
+    # Raw frames (no overlay) every dump_stride frames while a track exists, plus dump.csv.
+    dump_dir: ""
+    dump_stride: 3
+
+    # ---- Search area while TRACKING / LOST ----
+    # square around the prediction, side = max(w, h) * (roi_base + roi_per_miss * missed)
+    roi_base: 2.0
+    roi_per_miss: 0.5
+    roi_min_px: 640             # lower bound of the side, px (= YOLO input: smaller ROIs get upscaled and the target is missed).
+                                # s7_hd frame is 1920x1080 (480 with the 720x480 s7_analog camera)
+    # The ROI is shrunk (and padded, never scaled back up) so the predicted target is at most this many
+    # px in the YOLO input. Until 2026-11-02 the letterbox scaled the shrunk ROI back up and a 150 px
+    # target reached YOLO at ~89 px. With poligon_ft_v2 on 400 rendered frames 1.8-16 m
+    # (learning/eval_close_range.py): 32 px 96%, 48 px 97%, 64 px 97% hits, box width 1.01x true;
+    # without shrinking 150+ px targets are missed (24% / 0%). <= 0 disables
+    # 2026-12-05, aerial_s_v1: 48 shrank a 300 px close drone to 48 px, where this model finds it in 13% of frames (offline,
+    # DroneTest6 76-106 s: ~120-150 px 55-59%, 90 px 47%, 45 px 13%); 140 -> TRACKING 1% -> 51-60% there, 0-70 s unchanged.
+    # The 48 above is for poligon_ft_v2 (detector_backend yolo); not re-checked on DroneTest1-5
+    roi_max_target_px: 140
+    # Match only detections within gate_factor * side / 2 of the prediction,
+    # side = max(w,h) * (roi_base + roi_per_miss * missed) clamped to [gate_min_px, gate_max_px].
+    # Was the 640 px ROI: a 320 px radius let a 21 px track jump to a 7 px ground blob 250 px
+    # away, and in SEARCH the growing side exceeded the frame (run 20261031_183637).
+    gate_factor: 1.0
+    gate_min_px: 160
+    gate_max_px: 480
+    # max(w,h) of a match within [1/r, r] x the predicted box (or within tol px for tiny boxes)
+    match_max_size_ratio: 2.5
+    match_size_tol_px: 6.0
+    # No match in the gate: a YOLO box with conf >= recover_conf within recover_gate_factor x gate
+    # radius (size-checked) is taken before LightTrack. A 220 deg/s roll moved the target 77 px in one
+    # frame, YOLO kept finding it 90+ px from the prediction and LightTrack held the background
+    # (score 0.96) until the track was lost at 8.6 m (run 20261101_084355). <= 1 disables
+    recover_gate_factor: 2.5
+    recover_conf: 0.5
+    # SEARCH re-acquisition needs det_init_thresh (it was det_conf_thresh 0.4)
+
+    # ---- New track confirmation (NONE / SEARCH -> CANDIDATE -> TRACKING) ----
+    # A new track publishes STATUS_CANDIDATE (no bbox) until reacq_confirm_hits matches with
+    # conf >= det_init_thresh within reacq_window frames; more than reacq_max_misses misses in a row
+    # or the window running out drops it. A ground blob 194 m away scored 0.66 0.25 0.54 0.41 0.62
+    # and was LOCKED on the first frame; the real target scored 0.70 0.72 0.68 0.60 0.70 (run 20261101_062614)
+    reacq_confirm_hits: 5
+    reacq_window: 8
+    reacq_max_misses: 2
+    # Time-based confirmation (reacq_window_s > 0 replaces reacq_window and the frame count of reacq_max_misses; 0 = old
+    # frame rules). At 30-60 fps 3 misses in a row dropped a candidate after 0.1 s (most of 'candidate rejected' in
+    # logs/runs 20261203_*); a Pi at 5 fps needs the same seconds, not frames. A candidate is dropped after
+    # reacq_max_misses misses in a row AND reacq_max_miss_s without a match, or reacq_window_s after it was created.
+    reacq_window_s: 2.0
+    reacq_max_miss_s: 0.5
+    # until the first detection is matched once more (a lone flicker), only this long: CANDIDATE searches just its ROI.
+    # Equal to reacq_max_miss_s = off. 0.2 cut the search-blocking time by ~15% (DT6: 40 -> 34 s) but a real 12-16 px target
+    # (40% recall) often has no 2nd match within 0.2 s: DT1 lock 86 -> 52-57%, DT3 77 -> 53-58% (3 runs, DT1 varies 52-81%).
+    reacq_first_miss_s: 0.5
+    # a verified match with det_conf_thresh <= conf < det_init_thresh counts this much of a hit (0 = off)
+    reacq_weak_weight: 0.5
+
+    # ---- Full-frame search (NONE / SEARCH) ----
+    search_mode: tiles          # tiles = native-resolution tiles (SAHI), full = whole frame scaled to 640
+    search_tile_px: 640         # tile side, px
+    search_tile_overlap: 0.2    # overlap between neighbouring tiles, fraction of the side
+    search_tiles_per_frame: 1   # tiles processed per frame, round robin (2 tiles = ~34 ms, FPS < 25)
+    # tiles mode: add the whole frame (scaled to 640) to the rotation. A 40-110 px target at 10 m was
+    # missed by the native tiles for 40 s (run 20261101_113735)
+    search_full_frame: true
+    # NONE / SEARCH: an extra whole-frame pass every frame, frame scaled by this factor (0 = off, compiled default).
+    # A close target (200-500 px) straddles the native 640 px tiles and is only searched in 1 of 7 frames; at 0.4 it is
+    # ~120 px, the size aerial_s_v1 scores best (offline: 59% hit, 4% on faces; 0.18 = 25%). The
+    # whole-tile boxes native tiles give on faces are rejected by det_tile_artifact_px. One extra inference per frame
+    # Labelled A/B (DroneTest1-3, 2 runs each) vs roi_max_target_px=140 alone: no consistent gain (recall DT1 0.46 -> 0.38, DT2 0.72 -> 0.77,
+    # DT3 0.78 -> 0.71 for 0 -> 0.4), so it is OFF; unlabelled DroneTest6 76-106 s showed TRACKING 51% -> 60% (one run each)
+    search_downscale: 0.0
+
+    # ---- State transitions ----
+    # Counted in camera frames: doubled for 60 fps (s7_hd) so the times stay as at 30 fps
+    lost_max_misses: 20         # misses <= N: LOST, prediction still published (10 at 30 fps)
+    search_max_misses: 300      # misses > N: track deleted (NONE) (150 at 30 fps)
+
+    # ---- Kalman filter: state [cx, cy, ln w, ln h, vx, vy, d(ln w)/dt, d(ln h)/dt] ----
+    # measurement [cx, cy, ln w, ln h]. Size is in log space: closing in, the box grows ~1/range,
+    # whose log rate (closing speed / range) a constant-velocity model follows; in px the prediction
+    # trailed (55 px vs 70 px true at 8 m, run 20261101_062614)
+    # Pixel rates below scale with focal_length (angular rate x f): values tuned at f=429 x 599.9/429
+    kf_accel_pos: 643.0         # process noise, white acceleration std of the centre, px/s^2 (460 at f=429, 241 at f=225)
+    # centre noise = max(kf_accel_pos, kf_accel_size * max(w, h)). Truth (5 runs 2026-11-01, M1_orbit6):
+    # the target's own image acceleration / size is ~300-900 1/s^2 below 10 m; the fixed 643 px/s^2 let
+    # the prediction trail a 60 px target by 100-250 px, LightTrack then started on the background
+    # (score 0.95+) and the track was lost at 5-10 m. 100: 6300 px/s^2 at 63 px, unchanged below 7 px
+    kf_accel_size: 100.0
+    # Size state is 1/size (falls linearly while closing at a constant speed; ln size trailed the
+    # true size 0.55x at 3-5 m). Process noise: acceleration of d(1/size)/dt relative to 1/size, 1/s^2.
+    # Offline replay of 25 truth approaches: 8 keeps the prediction at 0.99-1.02x of the truth size down to 1.5 m
+    kf_accel_logsize: 8.0
+    kf_init_lograte_std: 2.0    # initial std of d(ln size)/dt of a new track, 1/s
+    kf_max_lograte: 12.0        # clamp of d(ln size)/dt, 1/s (size x2 in 58 ms)
+    kf_meas_px: 2.0             # measurement std of the centre for a large, conf=1.0 detection, px
+    kf_meas_small_px: 32.0      # targets smaller than this get std scaled by small/size; std also / conf
+    kf_init_pos_std: 27.0       # initial std of position (and of size, as 27 px / size in log space) of a new track, px
+    kf_init_vel_std: 2700.0     # initial std of velocity of a new track, px/s (unknown; 1000 at f=225)
+    max_dt_s: 0.5               # clamp of the frame interval used for prediction, s
+    kf_max_vel_px: 643.0        # clamp of the centre velocity, px/s (target's own image motion only; 460 at f=429, 241 at f=225)
+    # clamp = max(kf_max_vel_px, kf_max_vel_size * max(w, h)): a close target moves faster in the image.
+    # At 53 px the fixed clamp kept vx saturated, prediction trailed by 64 px (run 20261031_151229)
+    # 15 -> 50: truth own image speed / size is p50 30, p97 48-54 below 10 m; with 15 the clamp
+    # saturated on 86% of the 5-10 m frames (2026-11-01 M1_orbit6 batch)
+    kf_max_vel_size: 50.0
+
+    # ---- Ego-motion compensation ----
+    # The camera is fixed to the body: a body rotation shifts the whole image (pitch 1 rad/s ~ 1400 px/s).
+    # Uncompensated, the constant-velocity Kalman filter took it for target motion (vy up to -5500 px/s)
+    # and the prediction ran off the frame. Each frame the track centre is rotated into the new camera
+    # frame using the body attitude at the image time (pure-rotation homography).
+    ego_comp: true
+    focal_length: 599.9         # px, same as uav_vision_png (s7_hd 1920x1080 HFOV 116; s7_analog 720x480: 225.0)
+    camera_pitch_deg: 35.0
+    # image stamp = arrival (capture + link latency); attitude for ego-motion at stamp - image_latency_s.
+    # Poligon s7_hd latency_s 0.017; PX4 odometry receive lag measured ~0 ms (run 20261101_084355)
+    image_latency_s: 0.017      # camera uptilt, same as uav_vision_png and the Poligon S7 camera
+    # Only compensate a centre near the frame. In SEARCH the constant-velocity prediction carries the
+    # centre thousands of px off-frame, where the homography is ill-conditioned (shifts up to 10^6 px,
+    # run 20261031_124637). Frame extended by this fraction of width/height on each side.
+    ego_frame_margin: 0.25
+    # Per-frame shift above this is treated as an attitude/timestamp glitch and skipped, px.
+    # Measured in-frame maximum: 84 px clean, 585 px with an overloaded CPU (dt ~50 ms).
+    ego_max_shift_px: 259.0     # 185 at f=429, 97 at f=225
+    odom_topic: /px4_1/fmu/out/vehicle_odometry
+
+    # ---- 3D target filter (src/target_kf3d.cpp, mirror learning/kf3d.py) ----
+    # Target position/velocity in NED from box centre + box-width range and the own odometry; the image
+    # prediction is the projection through the current own pose, so the parallax of the own translation
+    # (1800 px/s median at 5-10 m) is explained. Replay of 9 logged runs vs Poligon truth
+    # (learning/replay_kf3d.py, 2026-11-01): 5-10 m median 18.5 -> 12.6 px, 20-40 m p90 142 -> 52 px;
+    # its median is ~2 px worse far away (odometry noise), hence the per-track selector below.
+    # Camera model checked against truth with the true own position: 6.4 px median, no bias at 35 deg.
+    kf3d_enable: true
+    kf3d_accel_std: 6.0          # target manoeuvre, m/s^2 (3 and 12 tried: 6 best close in)
+    kf3d_range_rel_std: 0.3      # box-width range std / range (YOLO width 0.6-1.2 x true; 0.15, 0.5 worse)
+    kf3d_init_vel_std: 10.0
+    kf3d_target_width: 0.98      # m, as uav_vision_png target_width_m
+    kf3d_min_box_px: 8.0         # narrower box (width floor ~7 px): bearing-only update
+    kf3d_min_updates: 3
+    # Singer modelli ikkinchi 3D filtr (2026-11-02): xuddi shu o'lchovlar, faqat /target_state uchun
+    # (nishon tezlanishi -> uav_vision_png APN). kf3d_ (kuzatish, refiner) o'zgarmaydi
+    kf3d_singer_enable: true
+    kf3d_singer_tau_s: 2.0          # manevr vaqt doimiysi (s)
+    kf3d_singer_accel_std: 4.0      # m/s^2 (R=20 m, 7 m/s orbita: 2.4 m/s^2; 12 m/s: 7 m/s^2)
+    kf3d_singer_init_acc_std: 4.0
+    # Per track, EMA of each prediction's distance to the matched measurement; the smaller one is used
+    # for matching, ROI, LightTrack start and the LOST output
+    kf3d_select_ema: 0.3
+
+    # ---- Target verifier (src/target_verifier.cpp, learning/train_verifier.py) ----
+    # CNN on a 2 x box crop: "is a drone centred here". Checked on LightTrack boxes (it scored 0.95+ on
+    # the background beside a close target and kept the track there until it was lost), on YOLO
+    # recoveries outside the gate and on candidate hits. Val (Poligon data_v1): logit 1.80 passes 98% of
+    # the targets and 0.05% of shifted/background crops. Live frames are a different crop source, so
+    # start lower (0.0) and calibrate from the logged ver_logit against truth.
+    verifier_enable: true
+    verifier_thresh: 0.0
+    verifier_min_px: 12          # smaller boxes are not checked (upscaled 16 px crop, little content)
+
+    # ---- Output ----
+    stale_timeout_s: 0.3        # no camera frame for this long -> publish NO_CAMERA

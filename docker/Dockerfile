@@ -1,4 +1,4 @@
-# Ubuntu 22.04 + ROS 2 Humble + Gazebo Harmonic + PX4 v1.16 SITL + ONNX Runtime
+# Ubuntu 22.04 + ROS 2 Humble + Micro-XRCE-DDS Agent + ONNX Runtime
 #
 # CPU ONNX Runtime (default):
 #   docker compose -f docker/compose.yaml build
@@ -26,9 +26,9 @@ RUN apt-get update \
 
 COPY scripts/setup_env.sh /usr/local/bin/setup_env.sh
 
-# System part as root: ROS 2, Gazebo, deps, XRCE Agent, ONNX Runtime
+# System part as root: ROS 2, deps, XRCE Agent, ONNX Runtime
 RUN if [ "${ORT_GPU}" = "1" ]; then GPU_FLAG=--gpu; else GPU_FLAG=; fi \
- && /usr/local/bin/setup_env.sh --no-px4 ${GPU_FLAG} \
+ && /usr/local/bin/setup_env.sh ${GPU_FLAG} \
  && rm -rf /var/lib/apt/lists/*
 
 # Non-root user with the host UID/GID so files written to the bind mount stay
@@ -43,21 +43,10 @@ RUN groupadd --gid ${USER_GID} ${USERNAME} \
  && echo "${USERNAME} ALL=(ALL) NOPASSWD:ALL" > /etc/sudoers.d/${USERNAME} \
  && chmod 0440 /etc/sudoers.d/${USERNAME}
 
-# PX4 as the user so its build tree and pip packages live in the user's home.
-# Separate script/COPY so changes here don't invalidate the system layer above.
-COPY scripts/setup_px4.sh /usr/local/bin/setup_px4.sh
 USER ${USERNAME}
 WORKDIR /home/${USERNAME}
-RUN /usr/local/bin/setup_px4.sh \
- && sudo rm -rf /var/lib/apt/lists/*
 
-# grass_world.sdf and run_swarm.sh come from the bind-mounted repo; the links
-# resolve once the container starts with ~/ros2_ws/src mounted.
-RUN ln -sf /home/${USERNAME}/ros2_ws/src/assets/gazebo_world/grass_world.sdf \
-           /home/${USERNAME}/PX4-Autopilot/Tools/simulation/gz/worlds/grass_world.sdf \
- && ln -sf /home/${USERNAME}/ros2_ws/src/run_swarm.sh \
-           /home/${USERNAME}/PX4-Autopilot/run_swarm.sh \
- && mkdir -p /home/${USERNAME}/ros2_ws/src /home/${USERNAME}/ros2_ws/build \
+RUN mkdir -p /home/${USERNAME}/ros2_ws/src /home/${USERNAME}/ros2_ws/build \
              /home/${USERNAME}/ros2_ws/install /home/${USERNAME}/ros2_ws/log \
              /home/${USERNAME}/ros2_ws/logs \
  && echo '[ -f ~/ros2_ws/install/setup.bash ] && source ~/ros2_ws/install/setup.bash' >> /home/${USERNAME}/.bashrc

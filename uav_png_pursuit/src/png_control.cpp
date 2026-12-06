@@ -1,7 +1,7 @@
 /**
- * uav_png_intercept — 比例导引法 (PNG) 无人机拦截节点
+ * uav_png_pursuit — 比例导引法 (PNG) 无人机追踪节点
  *
- * 控制: px4_1（拦截机）  拦截: px4_2（目标，由 uav_target_sim 控制）
+ * 控制: px4_1（追踪机）  追踪: px4_2（目标，需发布自身 PX4 GPS）
  *
  * 坐标系方案：
  *   ► 订阅 SensorGps（非 VehicleLocalPosition.ref_lat），可靠性更高
@@ -18,7 +18,7 @@
  *   v_cmd = [cos(d_v_v)·sin(d_v_z), cos(d_v_v)·cos(d_v_z), sin(d_v_v)] × speed
  */
 
-#include "uav_png_intercept/png_control.hpp"
+#include "uav_png_pursuit/png_control.hpp"
 #include <iostream>
 #include <cstdlib>
 #include <filesystem>
@@ -33,11 +33,11 @@ static std::string default_log_path(const std::string& pkg, const std::string& f
 // ============================================================
 //  构造函数
 // ============================================================
-PngInterceptor::PngInterceptor() : Node("png_interceptor")
+PngPursuer::PngPursuer() : Node("png_pursuer")
 {
     csv_path_ = this->declare_parameter("csv_path", std::string(""));
     if (csv_path_.empty())
-        csv_path_ = default_log_path("uav_png_intercept", "intercept_data.csv");
+        csv_path_ = default_log_path("uav_png_pursuit", "pursuit_data.csv");
     std::error_code ec;
     std::filesystem::create_directories(std::filesystem::path(csv_path_).parent_path(), ec);
 
@@ -104,20 +104,21 @@ PngInterceptor::PngInterceptor() : Node("png_interceptor")
 
     // ---------- 订阅：飞行状态 ----------
     status_sub_ = create_subscription<VehicleStatus>(
-        "/px4_1/fmu/out/vehicle_status", qos,
+        "/px4_1/fmu/out/vehicle_status_v1", qos,   // PX4 v1.16 publishes vehicle_status_v1
         [this](const VehicleStatus::SharedPtr msg) {
             nav_state_    = msg->nav_state;
             arming_state_ = msg->arming_state;
             offboard_active_ =
                 (msg->nav_state == msg->NAVIGATION_STATE_OFFBOARD);
+            if (msg->system_id != 0) target_system_ = msg->system_id;
             status_received_ = true;
         });
 
     // ---------- 50Hz 控制定时器 ----------
     timer_ = create_wall_timer(30ms,
-        std::bind(&PngInterceptor::control_loop, this));
+        std::bind(&PngPursuer::control_loop, this));
 
-    RCLCPP_INFO(get_logger(), "PNG Interceptor 节点已启动，等待 GPS 数据...");
+    RCLCPP_INFO(get_logger(), "PNG Pursuer 节点已启动，等待 GPS 数据...");
 }
 
 // ============================================================
@@ -136,14 +137,14 @@ PngInterceptor::PngInterceptor() : Node("png_interceptor")
 //    vy = cos(d_v_v) × cos(d_v_z)
 //    vz = sin(d_v_v)
 // ============================================================
-Eigen::Vector3f PngInterceptor::compute_png_velocity(
+Eigen::Vector3f PngPursuer::compute_png_velocity(
     const Eigen::Vector3f& target_pos_ned)
 {
     Eigen::Vector3f R = target_pos_ned - self_pos_;
     float r = R.norm();
 
     if (r < 0.3f) {
-        return R.normalized() * intercept_speed_;
+        return R.normalized() * pursuit_speed_;
     }
 
     // ---- 计算当前 LOS 角度（水平面方位角 + 仰角）----
@@ -181,7 +182,7 @@ Eigen::Vector3f PngInterceptor::compute_png_velocity(
     if (fabsf(diff_LOS_v) > 0.005f || fabsf(diff_LOS_z) > 0.005f) {
 
         // 修复 Bug2：用「上一帧的期望速度角」作为 last_v_angle，
-        // 而不是当前测量速度（测量速度在 TAKEOFF→INTERCEPT 切换初期
+        // 而不是当前测量速度（测量速度在 TAKEOFF→PURSUIT 切换初期
         // 含有大量残余爬升速度，会把 PNG 拉歪）
         last_v_angle_v_ = d_v_angle_v_;
         last_v_angle_z_ = d_v_angle_z_;
@@ -206,7 +207,7 @@ Eigen::Vector3f PngInterceptor::compute_png_velocity(
 
     // ---- 水平速度分量（PNG 控制方位 + 仰角）----
     float d_v = self_vel_.norm() + 2.0f;   // 缓加速，避免大幅俯仰导致目标出视野
-    d_v = std::min(d_v, intercept_speed_);
+    d_v = std::min(d_v, pursuit_speed_);
     d_v = std::max(d_v, 2.0f);
 
     float vx = cosf(d_v_angle_v_) * sinf(d_v_angle_z_) * d_v;  // North
@@ -224,16 +225,16 @@ Eigen::Vector3f PngInterceptor::compute_png_velocity(
 // ============================================================
 //  主控制循环 20Hz
 // ============================================================
-void PngInterceptor::control_loop()
+void PngPursuer::control_loop()
 {
     switch (state_) {
-    case InterceptState::INIT:    handle_init();      break;
-    case InterceptState::TAKEOFF: handle_takeoff();   break;
-    case InterceptState::INTERCEPT: handle_intercept(); break;
-    case InterceptState::DONE:
+    case PursuitState::INIT:    handle_init();      break;
+    case PursuitState::TAKEOFF: handle_takeoff();   break;
+    case PursuitState::PURSUIT: handle_pursuit(); break;
+    case PursuitState::DONE:
         publish_offboard_velocity_mode();
         publish_velocity_setpoint(0.0f, 0.0f, 0.0f, std::nanf(""));
-        RCLCPP_INFO_ONCE(get_logger(), "★★★ 拦截完成，悬停中 ★★★");
+        RCLCPP_INFO_ONCE(get_logger(), "★★★ 追踪完成，悬停中 ★★★");
         break;
     }
     save_data_to_csv();
@@ -247,7 +248,7 @@ void PngInterceptor::control_loop()
 //  然后 arm + SET_MODE 才能生效。TAKEOFF 状态会继续重复发送这些命令
 //  直到 PX4 真正切换到 Offboard 并起飞。
 // ============================================================
-void PngInterceptor::handle_init()
+void PngPursuer::handle_init()
 {
     // 始终发送 Offboard 心跳（PX4 要求进入 Offboard 前数据流必须存在）
     publish_offboard_position_mode();
@@ -273,7 +274,7 @@ void PngInterceptor::handle_init()
     // GPS 就绪且等待 2 秒后，无条件切换到 TAKEOFF
     // （TAKEOFF 状态会继续发送 arm/offboard，直到 PX4 真正响应）
     if (lc_initialized_ && init_counter_ > 40) {
-        state_ = InterceptState::TAKEOFF;
+        state_ = PursuitState::TAKEOFF;
         RCLCPP_INFO(get_logger(),
             "→ INIT 结束，进入 TAKEOFF（当前 nav_state=%d arming=%d）",
             nav_state_, arming_state_);
@@ -285,14 +286,14 @@ void PngInterceptor::handle_init()
 // ============================================================
 //  TAKEOFF：位置控制爬升到目标高度
 // ============================================================
-void PngInterceptor::handle_takeoff()
+void PngPursuer::handle_takeoff()
 {
     // 持续发送，保持 offboard 模式
     set_offboard_mode();
     arm();
     publish_offboard_position_mode();
 
-    // 机头指向目标（与 INTERCEPT 阶段一致）
+    // 机头指向目标（与 PURSUIT 阶段一致）
     float yaw = std::nanf("");
     if (target_pos_ok_ && self_pos_ok_) {
         Eigen::Vector3f R = target_pos_ - self_pos_;
@@ -309,15 +310,15 @@ void PngInterceptor::handle_takeoff()
         std::fabs(local_z_ - takeoff_alt_) < 0.5f &&
         target_pos_ok_)
     {
-        state_ = InterceptState::INTERCEPT;
-        RCLCPP_INFO(get_logger(), "→ 高度到位，切换到 INTERCEPT");
+        state_ = PursuitState::PURSUIT;
+        RCLCPP_INFO(get_logger(), "→ 高度到位，切换到 PURSUIT");
     }
 }
 
 // ============================================================
-//  INTERCEPT：PNG 导引拦截
+//  PURSUIT：PNG 导引追踪
 // ============================================================
-void PngInterceptor::handle_intercept()
+void PngPursuer::handle_pursuit()
 {
     set_offboard_mode();
     arm();
@@ -326,7 +327,7 @@ void PngInterceptor::handle_intercept()
         publish_offboard_velocity_mode();
         publish_velocity_setpoint(0.0f, 0.0f, 0.0f, std::nanf(""));
         RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 1000,
-            "[INTERCEPT] 等待位置数据... self=%s target=%s",
+            "[PURSUIT] 等待位置数据... self=%s target=%s",
             self_pos_ok_ ? "OK" : "NO",
             target_pos_ok_ ? "OK" : "NO");
         return;
@@ -337,16 +338,16 @@ void PngInterceptor::handle_intercept()
 
     // 打印关键调试信息（每帧）
     RCLCPP_INFO(get_logger(),
-        "[INTERCEPT] dist=%.2f m | T(%.2f,%.2f,%.2f) S(%.2f,%.2f,%.2f) Vself(%.1f,%.1f,%.1f)",
+        "[PURSUIT] dist=%.2f m | T(%.2f,%.2f,%.2f) S(%.2f,%.2f,%.2f) Vself(%.1f,%.1f,%.1f)",
         dist,
         target_pos_(0), target_pos_(1), target_pos_(2),
         self_pos_(0),   self_pos_(1),   self_pos_(2),
         self_vel_(0),   self_vel_(1),   self_vel_(2));
 
-    // 判断拦截成功
-    if (dist < hit_radius_) {
-        state_ = InterceptState::DONE;
-        RCLCPP_WARN(get_logger(), "★★★ 目标命中！距离 = %.3f m ★★★", dist);
+    // 判断追踪成功
+    if (dist < reach_radius_) {
+        state_ = PursuitState::DONE;
+        RCLCPP_WARN(get_logger(), "★★★ 目标接触！距离 = %.3f m ★★★", dist);
         return;
     }
 
@@ -358,17 +359,17 @@ void PngInterceptor::handle_intercept()
 // ============================================================
 //  PX4 话题发布
 // ============================================================
-void PngInterceptor::arm()
+void PngPursuer::arm()
 {
     publish_vehicle_command(VehicleCommand::VEHICLE_CMD_COMPONENT_ARM_DISARM, 1.0f);
 }
 
-void PngInterceptor::set_offboard_mode()
+void PngPursuer::set_offboard_mode()
 {
     publish_vehicle_command(VehicleCommand::VEHICLE_CMD_DO_SET_MODE, 1.0f, 6.0f);
 }
 
-void PngInterceptor::publish_offboard_position_mode()
+void PngPursuer::publish_offboard_position_mode()
 {
     OffboardControlMode msg{};
     msg.position  = true;
@@ -377,7 +378,7 @@ void PngInterceptor::publish_offboard_position_mode()
     offboard_pub_->publish(msg);
 }
 
-void PngInterceptor::publish_offboard_velocity_mode()
+void PngPursuer::publish_offboard_velocity_mode()
 {
     OffboardControlMode msg{};
     msg.position  = false;
@@ -386,7 +387,7 @@ void PngInterceptor::publish_offboard_velocity_mode()
     offboard_pub_->publish(msg);
 }
 
-void PngInterceptor::publish_position_setpoint(float x, float y, float z, float yaw)
+void PngPursuer::publish_position_setpoint(float x, float y, float z, float yaw)
 {
     TrajectorySetpoint msg{};
     msg.position  = {x, y, z};
@@ -395,7 +396,7 @@ void PngInterceptor::publish_position_setpoint(float x, float y, float z, float 
     traj_pub_->publish(msg);
 }
 
-void PngInterceptor::publish_velocity_setpoint(float vx, float vy, float vz, float yaw)
+void PngPursuer::publish_velocity_setpoint(float vx, float vy, float vz, float yaw)
 {
     TrajectorySetpoint msg{};
     msg.position  = {std::nanf(""), std::nanf(""), std::nanf("")};
@@ -406,13 +407,14 @@ void PngInterceptor::publish_velocity_setpoint(float vx, float vy, float vz, flo
     traj_pub_->publish(msg);
 }
 
-void PngInterceptor::publish_vehicle_command(uint16_t command, float p1, float p2)
+void PngPursuer::publish_vehicle_command(uint16_t command, float p1, float p2)
 {
+    if (target_system_ == 0) return;   // PX4 system id unknown until vehicle_status_v1 arrives
     VehicleCommand msg{};
     msg.param1           = p1;
     msg.param2           = p2;
     msg.command          = command;
-    msg.target_system    = 2;   // px4_1 的 MAVLink system ID（Instance 1 → DDS key 2）
+    msg.target_system    = target_system_;
     msg.target_component = 1;
     msg.source_system    = 1;
     msg.source_component = 1;
@@ -421,7 +423,7 @@ void PngInterceptor::publish_vehicle_command(uint16_t command, float p1, float p
     cmd_pub_->publish(msg);
 }
 
-void PngInterceptor::save_data_to_csv() {
+void PngPursuer::save_data_to_csv() {
     if (!csv_file_.is_open()) {
         csv_file_.open(csv_path_, std::ios::out);
         csv_file_ << "time,s_x,s_y,s_z,t_x,t_y,t_z,dist\n";
@@ -447,7 +449,7 @@ int main(int argc, char* argv[])
 {
     setvbuf(stdout, NULL, _IONBF, BUFSIZ);
     rclcpp::init(argc, argv);
-    rclcpp::spin(std::make_shared<PngInterceptor>());
+    rclcpp::spin(std::make_shared<PngPursuer>());
     rclcpp::shutdown();
     return 0;
 }

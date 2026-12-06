@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.5)
-project(uav_png_intercept)
+project(uav_png_pursuit)
 
 if(NOT CMAKE_C_STANDARD)
   set(CMAKE_C_STANDARD 99)
@@ -31,22 +31,22 @@ include_directories(
   ${GeographicLib_INCLUDE_DIRS}
 )
 
-add_executable(uav_png_intercept
+add_executable(uav_png_pursuit
   src/png_control.cpp
 )
 
-target_link_libraries(uav_png_intercept
+target_link_libraries(uav_png_pursuit
   ${GeographicLib_LIBRARIES}
 )
 
-ament_target_dependencies(uav_png_intercept
+ament_target_dependencies(uav_png_pursuit
   rclcpp
   sensor_msgs
   px4_msgs
 )
 
 install(TARGETS
-  uav_png_intercept
+  uav_png_pursuit
   DESTINATION lib/${PROJECT_NAME}
 )
 

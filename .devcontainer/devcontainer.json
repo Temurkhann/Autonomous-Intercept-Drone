@@ -1,5 +1,5 @@
 {
-  "name": "Autonomous Intercept Drone (Humble + Harmonic + PX4 v1.16)",
+  "name": "Autonomous Pursuit Drone (Humble + PX4 v1.16)",
   "dockerComposeFile": ["../docker/compose.yaml"],
   "service": "dev",
   "workspaceFolder": "/home/dev/ros2_ws/src",

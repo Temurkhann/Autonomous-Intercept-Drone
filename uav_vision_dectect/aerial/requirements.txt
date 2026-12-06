@@ -1,0 +1,13 @@
+# Python AerialDetector / export (venv: /home/temurkhan/Desktop/Projects/.venv)
+# torch is installed from the PyTorch index matching the driver (here CUDA 13.2):
+#   pip install torch==2.15.0 torchvision==0.29.2 --index-url https://download.pytorch.org/whl/cu132
+ultralytics==8.4.202
+numpy==2.5.4
+opencv-python==5.0.0.93
+pyyaml
+onnx>=1.17
+onnxslim>=0.1.99
+# Ultralytics' .onnx predictor (model export check). The C++ node uses the ONNX Runtime
+# 1.20.1 C++ build in the pursuit-dev container, not this package
+onnxruntime-gpu
+# model_report.py: standard library only

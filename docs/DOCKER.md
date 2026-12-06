@@ -1,6 +1,6 @@
 # Running in Docker
 
-The project targets **Ubuntu 22.04 + ROS 2 Humble + Gazebo Harmonic + PX4 v1.16**.
+The project targets **Ubuntu 22.04 + ROS 2 Humble + PX4 v1.16**.
 On any other host (for example Ubuntu 24.04) use this container. The repo stays on the
 host and is bind-mounted into the container at `~/ros2_ws/src`: edit on the host, build
 and run inside.
@@ -9,13 +9,12 @@ and run inside.
 | --- | --- |
 | `~/ros2_ws/src` | this repo (bind mount) |
 | `~/ros2_ws/logs` | `./logs` in this repo: CSV statistics written by the nodes |
-| `~/ros2_ws/{build,install,log}` | named volumes `intercept_ws_*`, kept between container restarts |
-| `~/PX4-Autopilot` | PX4 v1.16.2, SITL already built into the image |
+| `~/ros2_ws/{build,install,log}` | named volumes `pursuit_ws_*`, kept between container restarts |
 
 ## 1. One-time host setup
 
 You need Docker Engine, the Docker Compose plugin and the NVIDIA Container Toolkit. GPU
-access is used for Gazebo rendering, and for YOLO when the image is built with `--gpu`.
+access is used for YOLO when the image is built with `--gpu`.
 
 ```bash
 # Docker Engine (official apt repository)
@@ -63,10 +62,8 @@ docker/dev.sh build          # CPU ONNX Runtime (default)
 docker/dev.sh build --gpu    # CUDA 12 + cuDNN 9 ONNX Runtime, YOLO runs on the GPU
 ```
 
-The first build installs ROS 2, Gazebo and the XRCE Agent (about 25 min) and fetches and builds
-PX4 SITL. The PX4 fetch is limited by GitHub bandwidth: anywhere from a few minutes to about
-45 min on a slow link. `scripts/setup_px4.sh` fetches only the submodules SITL needs, as
-tarballs, and retries failed downloads. Later builds come from cache.
+The first build installs ROS 2, the workspace dependencies, the XRCE Agent and ONNX Runtime
+(about 25 min). Later builds come from cache.
 
 ## 3. Start, stop and open a shell
 
@@ -92,20 +89,35 @@ colcon build --symlink-install
 source install/setup.bash
 ```
 
-## 5. Run the simulation (inside the container)
+## 5. Run (inside the container)
 
-Terminal 1, PX4 SITL with both drones, the XRCE Agent and the camera bridge:
+Terminal 1, the XRCE Agent. The pursuer's PX4 flight controller (`px4_1`) connects to it,
+and the pursuer camera must publish `/camera/image`:
 
 ```bash
-cd ~/PX4-Autopilot && ./run_swarm.sh
+MicroXRCEAgent udp4 -p 8888
 ```
 
-Terminal 2 (`docker/dev.sh shell`): target, detector and guidance in one launch:
+Terminal 2 (`docker/dev.sh shell`): detector and guidance in one launch:
 
 ```bash
-ros2 launch uav_bringup bringup.launch.py                       # vision PNG, circle target
-ros2 launch uav_bringup bringup.launch.py guidance:=rl motion_mode:=sinusoidal
+ros2 launch uav_bringup bringup.launch.py                       # vision PNG
+ros2 launch uav_bringup bringup.launch.py guidance:=rl
 ros2 launch uav_bringup bringup.launch.py headless:=true        # no OpenCV window
 ```
 
 Statistics CSVs appear on the host under `./logs/<package>/`.
+
+### Telegram status message
+
+`bringup.launch.py` starts `telegram_status.py`, which keeps **one** Telegram message up to
+date (start time, current guidance/detector state, altitude/speed/range, timeline of key
+events). Create a bot with `@BotFather`, then on the host (never commit it):
+
+```bash
+mkdir -p ~/.config && umask 077
+printf 'TELEGRAM_BOT_TOKEN=<token>\nTELEGRAM_CHAT_ID=<chat id>\n' > ~/.config/uav_telegram.env
+```
+
+`compose.yaml` mounts that file read-only into the container. Without it the script does
+nothing. Turn it off with `telegram:=false`.

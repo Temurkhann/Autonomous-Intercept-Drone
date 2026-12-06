@@ -1,6 +1,7 @@
 #include "LightTrack.h"
 #include "timer.h"
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <iostream>
 
@@ -61,7 +62,7 @@ static std::vector<float> ratio_change_fun(std::vector<float> w, std::vector<flo
 }
 
 
-LightTrack::LightTrack(const char *model_init, const char *model_update)
+LightTrack::LightTrack(const char *model_init, const char *model_update, bool use_cuda)
     : env_(ORT_LOGGING_LEVEL_WARNING, "LightTrack")
     , session_init_(nullptr)
     , session_update_(nullptr)
@@ -78,13 +79,17 @@ LightTrack::LightTrack(const char *model_init, const char *model_update)
     opts.SetIntraOpNumThreads(4);
     opts.SetGraphOptimizationLevel(GraphOptimizationLevel::ORT_ENABLE_ALL);
 
-    try {
-        OrtCUDAProviderOptions cuda_opts;
-        cuda_opts.device_id = 0;
-        opts.AppendExecutionProvider_CUDA(cuda_opts);
-        std::cout << "LightTrack: CUDA provider enabled" << std::endl;
-    } catch (const Ort::Exception& e) {
-        std::cerr << "LightTrack: CUDA unavailable, using CPU" << std::endl;
+    if (use_cuda) {
+        try {
+            OrtCUDAProviderOptions cuda_opts;
+            cuda_opts.device_id = 0;
+            opts.AppendExecutionProvider_CUDA(cuda_opts);
+            std::cout << "LightTrack: CUDA provider enabled" << std::endl;
+        } catch (const Ort::Exception& e) {
+            std::cerr << "LightTrack: CUDA unavailable, using CPU" << std::endl;
+        }
+    } else {
+        std::cout << "LightTrack: CPU provider" << std::endl;
     }
 
     std::string init_path = model_init_str + ".onnx";
@@ -330,6 +335,24 @@ void LightTrack::track(const uint8_t *img) {
     target_pos.y = std::max(0, std::min(ori_img_h, target_pos.y));
     target_sz.x = float(std::max(10, std::min(ori_img_w, int(target_sz.x))));
     target_sz.y = float(std::max(10, std::min(ori_img_h, int(target_sz.y))));
+}
+
+std::vector<double> LightTrack::warmup(int iterations) {
+    // The model inputs have fixed shapes (127 / 288), so any frame size exercises the same kernels
+    cv::Mat frame(720, 1280, CV_8UC3);
+    cv::randu(frame, cv::Scalar::all(0), cv::Scalar::all(255));
+    cv::rectangle(frame, cv::Rect(620, 340, 40, 24), cv::Scalar(20, 20, 20), cv::FILLED);
+    std::vector<double> ms;
+    for (int i = 0; i < iterations; ++i) {
+        Bbox box{620.f, 340.f, 660.f, 364.f};
+        init(frame.data, box, frame.rows, frame.cols);
+        const auto t0 = std::chrono::steady_clock::now();
+        track(frame.data);
+        ms.push_back(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+    }
+    last_cls_score_position = kCenterPeakPosition;
+    track_score = 0.0f;
+    return ms;
 }
 
 void LightTrack::grids() {

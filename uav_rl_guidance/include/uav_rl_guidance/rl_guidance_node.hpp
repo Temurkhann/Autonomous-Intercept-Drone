@@ -2,7 +2,7 @@
 /*
  * rl_guidance_node.hpp
  *
- * 基于强化学习 (GRU 策略) 的视觉制导拦截节点
+ * 基于强化学习 (GRU 策略) 的视觉制导追踪节点
  * ── uav_vision_png 的可替换实现
  *
  * 导引算法（纯视觉，严禁使用目标 GPS）:
@@ -64,9 +64,11 @@ using DataMsg              = uav_common_msg::msg::Data;
 enum class RLState : uint8_t {
     TAKE_OFF,       // 起飞到待机高度
     SEARCHING,      // 已到高度，等待视觉检测
-    INTERCEPT,      // 策略/PNG 导引拦截中
+    PURSUIT,      // 策略/PNG 导引追踪中
     TRACK_LOST,     // 目标长时间丢失，悬停搜索
-    DONE            // 拦截完成（命中目标）
+    DONE,           // 追踪完成（接触目标）
+    ABORTED,        // pilot / failsafe took over, or takeoff gave up / no-target LAND: no more commands
+    WAIT_TARGET     // launch_on_detect: on the ground, nothing commanded until a target is confirmed
 };
 
 // ============================================================
@@ -86,10 +88,12 @@ private:
     // ---- 状态机各阶段 ----
     void handle_takeoff();
     void handle_searching();
-    void handle_intercept_heartbeat();   // 50 Hz heartbeat
-    void handle_intercept_policy();      // 20 Hz policy (called from policy_tick)
+    void handle_pursuit_heartbeat();   // 50 Hz heartbeat
+    void handle_pursuit_policy();      // 20 Hz policy (called from policy_tick)
     void handle_track_lost();
     void handle_done();
+    void handle_wait_target();
+    bool no_target_timeout();          ///< SEARCHING / TRACK_LOST too long: LAND / RTL and stop
 
     // ---- 策略推理 (ONNX Runtime) ----
     // obs: [1, 15]  h: [1, 1, 128]  →  (action: [1, 4], h_new: [1, 1, 128])
@@ -133,6 +137,8 @@ private:
 
     // ---- PX4 发布辅助 ----
     void arm();
+    void ensure_armed_offboard();   ///< arm / offboard requests, only while missing, at most every 0.5 s
+    void abort_guidance(const std::string& reason);
     void set_offboard_mode();
     void publish_offboard_position_mode();
     void publish_offboard_velocity_mode();
@@ -143,7 +149,7 @@ private:
 
     // ---- CSV 统计 ----
     void open_csv();
-    void save_stats_to_csv(bool just_hit = false);
+    void save_stats_to_csv(bool just_reached = false);
 
     // ---- 回调 ----
     void detect_cb(const RectMsg::SharedPtr msg);
@@ -179,6 +185,15 @@ private:
 
     // ---- 状态机 ----
     RLState state_ = RLState::TAKE_OFF;
+    RLState last_state_ = RLState::TAKE_OFF;   ///< control_loop: detects state changes for state_since_s_
+    double  state_since_s_ = 0.0;
+    bool    launch_on_detect_ = false;         ///< wait on the ground, take off only once a target is confirmed
+    int     launch_confirm_frames_ = 3;        ///< consecutive LOCKED images that confirm the target on the ground
+    int     lock_streak_ = 0;
+    int     pursuit_confirm_frames_ = 2;       ///< consecutive LOCKED images before SEARCHING / TRACK_LOST -> PURSUIT; 0 = any bbox
+    std::string done_action_ = "land";         ///< after contact: land (LAND, then stop) | hover (hold, offboard kept alive)
+    double  no_target_rtl_s_ = 0.0;            ///< LAND / RTL after this long in SEARCHING / TRACK_LOST; 0 = never
+    std::string no_target_action_ = "land";    ///< land | rtl
 
     // ---- 检测结果 ----
     std::optional<std::tuple<int, int, int, int>> detect_;  // (x,y,w,h) or nullopt
@@ -189,14 +204,30 @@ private:
     // ---- 自身状态 ----
     float roll_ = 0, pitch_ = 0, yaw_ = 0;
     float vx_ = 0, vy_ = 0, vz_ = 0;
-    float local_z_ = 0;
+    float local_x_ = 0, local_y_ = 0, local_z_ = 0;
     bool  hover_thrust_ok_ = false;
+    bool  armed_ = false;
+    bool  offboard_engaged_ = false;     ///< was armed + in offboard at least once
+    bool  abort_on_takeover_ = true;     ///< stop commanding when PX4 leaves offboard / disarms
+    bool  preflight_ok_ = false;
+    bool  status_rx_ = false, local_pos_rx_ = false, odom_rx_ = false;
+    double last_status_s_ = 0, last_local_pos_s_ = 0, last_odom_s_ = 0;
     bool  offboard_active_  = false;
+    uint8_t target_system_  = 0;    ///< MAVLink system id from vehicle_status (FC MAV_SYS_ID, usually 1)
 
     // ---- 起飞 ----
     float standby_altitude_ = -6.0f;
     int   takeoff_counter_  = 0;
     int   takeoff_frames_   = 125;   // 50Hz × 2.5s
+    // Takeoff reference latched from PX4 data: climb in place (not toward the EKF origin), ramped z setpoint
+    bool   takeoff_ref_init_ = false;
+    float  takeoff_x_ = 0, takeoff_y_ = 0, takeoff_yaw_ = 0;
+    float  ground_z_ = 0, takeoff_target_z_ = 0, takeoff_sp_z_ = 0;
+    double takeoff_sp_t_ = 0, takeoff_alt_ok_since_ = -1.0;
+    double takeoff_start_s_ = -1.0, last_arm_cmd_s_ = 0.0;
+    double takeoff_hold_s_ = 2.0;        ///< s inside the altitude band before SEARCHING (0.5 s with hover thrust)
+    double takeoff_timeout_s_ = 60.0;    ///< give up (LAND if armed) after this long; 0 = never
+    double takeoff_climb_speed_ = 1.5;   ///< m/s z-setpoint ramp; <= 0: step to the target
 
     // ---- 策略状态 (ONNX Runtime) ----
     std::array<float, 128> gru_hidden_;   // GRU hidden state [1, 1, 128]
@@ -269,14 +300,14 @@ private:
     Eigen::Vector3f target_pos_stats_ = {0, 0, 0};
     bool target_pos_ok_ = false;
 
-    float  hit_radius_    = 0.8f;
+    float  reach_radius_    = 0.8f;
     double min_distance_  = 1e9;
-    bool   hit_recorded_  = false;
+    bool   contact_recorded_  = false;
     int    total_detect_frames_ = 0;
     int    lost_frames_total_   = 0;
     int    csv_counter_  = 0;
     std::ofstream csv_file_;
-    std::string   csv_path_;  // 空 = ~/ros2_ws/logs/uav_rl_guidance/rl_intercept_stats.csv
+    std::string   csv_path_;  // 空 = ~/ros2_ws/logs/uav_rl_guidance/rl_pursuit_stats.csv
 
     void gps_to_ned(double lat, double lon, double alt,
                     double& n, double& e, double& d);

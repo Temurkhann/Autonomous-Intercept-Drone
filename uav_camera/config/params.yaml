@@ -1,0 +1,12 @@
+uav_camera:
+  ros__parameters:
+    # /dev/video0 | 0 (USB, V4L2) | libcamera (Pi CSI camera, GStreamer libcamerasrc) | full GStreamer pipeline
+    source: /dev/video0
+    # Must equal image_width / image_height of the camera profile (uav_bringup/config/profiles/)
+    width: 1280
+    height: 720
+    fps: 30
+    fourcc: MJPG          # USB only: MJPG gives 30 fps at 720p on USB 2; "" = driver default
+    topic: /camera/image
+    frame_id: camera
+    flip: -2              # -2 none; -1 rotate 180 (camera mounted upside down); 0 vertical; 1 horizontal

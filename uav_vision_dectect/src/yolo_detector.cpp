@@ -2,26 +2,60 @@
 
 #include <iostream>
 #include <algorithm>
+#include <memory>
+#include <vector>
 
 YoloDetector::YoloDetector(const DetectorConfig& config)
     : config_(config)
     , env_(ORT_LOGGING_LEVEL_WARNING, "YoloDetector")
     , session_(nullptr)
 {
-    Ort::SessionOptions opts;
-    opts.SetIntraOpNumThreads(4);
-    opts.SetGraphOptimizationLevel(GraphOptimizationLevel::ORT_ENABLE_ALL);
+    // Providers are tried in order TensorRT -> CUDA -> CPU. A provider whose libraries are missing
+    // throws either when appended or when the session is created, so the session is built per try.
+    auto make_opts = [](bool trt, bool cuda, const DetectorConfig& c) {
+        Ort::SessionOptions opts;
+        opts.SetIntraOpNumThreads(4);
+        opts.SetGraphOptimizationLevel(GraphOptimizationLevel::ORT_ENABLE_ALL);
+        if (trt) {
+            const OrtApi& api = Ort::GetApi();
+            OrtTensorRTProviderOptionsV2* t = nullptr;
+            Ort::ThrowOnError(api.CreateTensorRTProviderOptions(&t));
+            std::unique_ptr<OrtTensorRTProviderOptionsV2, decltype(api.ReleaseTensorRTProviderOptions)>
+                guard(t, api.ReleaseTensorRTProviderOptions);
+            const std::string fp16 = c.trtFp16 ? "1" : "0";
+            std::vector<const char*> keys = {"device_id", "trt_fp16_enable", "trt_engine_cache_enable",
+                                             "trt_engine_cache_path", "trt_timing_cache_enable",
+                                             "trt_timing_cache_path"};
+            std::vector<const char*> vals = {"0", fp16.c_str(), "1", c.trtCacheDir.c_str(), "1",
+                                             c.trtCacheDir.c_str()};
+            Ort::ThrowOnError(api.UpdateTensorRTProviderOptions(t, keys.data(), vals.data(), keys.size()));
+            opts.AppendExecutionProvider_TensorRT_V2(*t);
+        }
+        if (cuda) {
+            OrtCUDAProviderOptions cuda_opts;
+            cuda_opts.device_id = 0;
+            opts.AppendExecutionProvider_CUDA(cuda_opts);
+        }
+        return opts;
+    };
 
-    try {
-        OrtCUDAProviderOptions cuda_opts;
-        cuda_opts.device_id = 0;
-        opts.AppendExecutionProvider_CUDA(cuda_opts);
-        std::cout << "YoloDetector: CUDA provider enabled" << std::endl;
-    } catch (const Ort::Exception& e) {
-        std::cerr << "YoloDetector: CUDA unavailable, using CPU" << std::endl;
+    struct Try { bool trt, cuda; const char* name; };
+    std::vector<Try> tries;
+    if (config.useTensorRT && !config.trtCacheDir.empty()) tries.push_back({true, true, "TensorRT"});
+    tries.push_back({false, true, "CUDA"});
+    tries.push_back({false, false, "CPU"});
+    for (size_t i = 0; i < tries.size(); ++i) {
+        try {
+            Ort::SessionOptions opts = make_opts(tries[i].trt, tries[i].cuda, config);
+            session_ = Ort::Session(env_, config.modelPath.c_str(), opts);
+            provider_ = tries[i].name;
+            break;
+        } catch (const Ort::Exception& e) {
+            if (i + 1 == tries.size()) throw;
+            std::cerr << "YoloDetector: " << tries[i].name << " provider unavailable (" << e.what()
+                      << "), trying " << tries[i + 1].name << std::endl;
+        }
     }
-
-    session_ = Ort::Session(env_, config.modelPath.c_str(), opts);
 
     auto input_name = session_.GetInputNameAllocated(0, allocator_);
     input_name_ = input_name.get();
@@ -29,8 +63,20 @@ YoloDetector::YoloDetector(const DetectorConfig& config)
     auto output_name = session_.GetOutputNameAllocated(0, allocator_);
     output_name_ = output_name.get();
 
-    std::cout << "ONNX model loaded: " << config.modelPath << std::endl;
-    std::cout << "  Input:  " << input_name_ << " [1, 3, " << config.inputHeight << ", " << config.inputWidth << "]" << std::endl;
+    // Static input size of the model wins over the config (YOLO11 exports are fixed-size)
+    auto in_shape = session_.GetInputTypeInfo(0).GetTensorTypeAndShapeInfo().GetShape();
+    if (in_shape.size() == 4 && in_shape[2] > 0 && in_shape[3] > 0) {
+        config_.inputHeight = static_cast<int>(in_shape[2]);
+        config_.inputWidth = static_cast<int>(in_shape[3]);
+    }
+    // [1, A, D] with A >> D is YOLOv5 (one row per anchor); [1, D, A] is YOLOv8/YOLO11
+    auto out_shape = session_.GetOutputTypeInfo(0).GetTensorTypeAndShapeInfo().GetShape();
+    if (out_shape.size() == 3 && out_shape[1] > 0 && out_shape[2] > 0 && out_shape[1] < out_shape[2])
+        format_ = YoloFormat::YOLOV8;
+
+    std::cout << "ONNX model loaded: " << config.modelPath << " (provider " << provider_ << ", format "
+              << (format_ == YoloFormat::YOLOV8 ? "YOLOv8/11" : "YOLOv5") << ")" << std::endl;
+    std::cout << "  Input:  " << input_name_ << " [1, 3, " << config_.inputHeight << ", " << config_.inputWidth << "]" << std::endl;
     std::cout << "  Output: " << output_name_ << std::endl;
 }
 
@@ -118,14 +164,46 @@ std::vector<Detection> YoloDetector::detect(const cv::Mat& img_raw) {
     auto output_tensors = session_.Run(Ort::RunOptions{nullptr},
         input_names, &input_tensor, 1, output_names, 1);
 
-    // Parse output [1, num_anchors, data_len]: cx, cy, w, h, obj_conf, cls_scores...
     auto& out_tensor = output_tensors[0];
     auto out_shape = out_tensor.GetTensorTypeAndShapeInfo().GetShape();
+    const float* out_data = out_tensor.GetTensorData<float>();
+    std::vector<Detection> detections;
+
+    auto push = [&](float bx, float by, float bw, float bh, float score, int class_id) {
+        // Map from letterbox coords back to original image coords
+        const float cx = (bx - pad_x) / ratio;
+        const float cy = (by - pad_y) / ratio;
+        const float w = bw / ratio;
+        const float h = bh / ratio;
+        Detection det;
+        det.box = cv::Rect(int(cx - w/2), int(cy - h/2), int(w), int(h));
+        det.conf = score;
+        det.classId = class_id;
+        detections.push_back(det);
+    };
+
+    if (format_ == YoloFormat::YOLOV8) {
+        // [1, 4 + nc, A], channel-major: value k of anchor i is at k * A + i
+        const int rows = static_cast<int>(out_shape[1]);
+        const int A = static_cast<int>(out_shape[2]);
+        for (int i = 0; i < A; ++i) {
+            float score = 0.0f;
+            int class_id = 0;
+            for (int c = 4; c < rows; ++c) {
+                const float s = out_data[c * A + i];
+                if (s > score) { score = s; class_id = c - 4; }
+            }
+            if (score < config_.confThreshold) continue;
+            push(out_data[i], out_data[A + i], out_data[2 * A + i], out_data[3 * A + i], score, class_id);
+        }
+        nms(detections, config_.iouThreshold);
+        return detections;
+    }
+
+    // YOLOv5 [1, num_anchors, data_len]: cx, cy, w, h, obj_conf, cls_scores...
     int num_anchors = static_cast<int>(out_shape[1]);
     int data_len = static_cast<int>(out_shape[2]);
-    const float* out_data = out_tensor.GetTensorData<float>();
 
-    std::vector<Detection> detections;
     for (int i = 0; i < num_anchors; ++i) {
         const float* row = out_data + i * data_len;
         float obj_conf = row[4];
@@ -147,18 +225,7 @@ std::vector<Detection> YoloDetector::detect(const cv::Mat& img_raw) {
 
         float score = obj_conf * max_cls_score;
         if (score < config_.confThreshold) continue;
-
-        // Map from letterbox coords back to original image coords
-        float cx = (row[0] - pad_x) / ratio;
-        float cy = (row[1] - pad_y) / ratio;
-        float w = row[2] / ratio;
-        float h = row[3] / ratio;
-
-        Detection det;
-        det.box = cv::Rect(int(cx - w/2), int(cy - h/2), int(w), int(h));
-        det.conf = score;
-        det.classId = class_id;
-        detections.push_back(det);
+        push(row[0], row[1], row[2], row[3], score, class_id);
     }
 
     nms(detections, config_.iouThreshold);

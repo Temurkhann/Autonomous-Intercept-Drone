@@ -1,9 +1,16 @@
 uav_vision_png:
   ros__parameters:
-    # ---- 相机内参（IMX214 可见光相机，双目 OAK-D Lite）----
-    # SDF: horizontal_fov=1.204 rad, image=1920x1080
-    # focal_length = (width/2) / tan(fov/2) = 960 / tan(0.602) = 1397.2 px
-    focal_length: 1397.2
+    # ---- 相机内参：Seboar S7-PRO 机载数字 AI 相机 s7_hd（MIPI CSI 1920x1080 @ 60 fps）----
+    # Poligon pursuer_seboar_s7.yaml cameras.s7_hd: HFOV 116 deg（与 s7_analog 相同的镜头和安装角）
+    # focal_length = (1920/2) / tan(58 deg) = 599.9 px
+    # 下面带 [px] 的增益 = 旧 f=225 值 × 225/599.9 = 0.3751（角度增益不变）
+    # 旧模拟相机（--camera-profile s7_analog, 720x480）：225.0 / 720 / 480，[px] 增益 × 2.666
+    focal_length: 599.9
+    # 相机上仰安装角 (deg)：与 Poligon pursuer_seboar_s7.yaml cameras.s7_hd.pitch_deg 一致
+    camera_pitch_deg: 35.0
+    # 图像头时间戳 = 到达时刻（采集 + 链路延迟）；姿态按 stamp - image_latency_s 取。
+    # Poligon s7_hd latency_s 0.017；实测 PX4 odometry 接收延迟 ~0 ms（run 20261101_084355，rms 0.19°）
+    image_latency_s: 0.017
     image_width:  1920
     image_height: 1080
 
@@ -13,39 +20,243 @@ uav_vision_png:
     N_png: 4.0
     kv:    4.0
     kz:    4.0
+    # PNG yangilanish deadbandi (rad). Eski 0.02 (los_control.cpp): yo'nalish 4.6 deg zinapoya bilan o'zgarib,
+    # 34 m/s da 63 -> 31 m oralig'ida 1.3 s qotib qoldi, ZEM 1 -> 4 m (run 20261101_204542). 0 = har kadrda
+    png_los_deadband_rad: 0.0
+    # LOS burchaklari low-pass vaqt doimiysi (s): har kadr yangilanishda detektor shovqini x N yo'nalishga o'tmasin
+    png_los_tau_s: 0.05
+    # PNG rejimi. 0 = eski: buyruq burchagini integrallash (d_v += N*dLOS). PX4 buyruqdan 0.4-0.5 s kechikadi,
+    # xato to'planib yo'nalish -15 -> +25 deg tebrandi, LOS esa 3.5 -> 12 deg (run 20261101_205843, 5.9 m miss).
+    # 1 = haqiqiy PN: a = N * Vc * (Omega x u_los), yo'nalish = haqiqiy tezlik + a * png_tau_v_s (N = kz)
+    # 2 (2026-11-02) = LOS'ga bog'langan PN: yo'nalish = LOS + lead. lead = (N-1) * LOS aylanishi integrali +
+    # to'qnashuv uchburchagi (nishon tezligi bahosi v_perp / V). Mode 1 bazasi haqiqiy tezlik edi: start
+    # ko'tarilishi o'zini kuchaytirib, run 20261101_215513 da dron 35 m ga chiqdi (nishon 12 m), tezlik LOS dan 55 deg
+    png_mode: 2
+    # mode 2: lead burchagi chegarasi (deg), to'qnashuv uchburchagi og'irligi / low-pass (s),
+    # haqiqiy tezlikning yo'nalishga perpendikulyar kechikishini qaytarish koeffitsienti
+    # 35 -> 25 (2026-11-02): 14 m/s nishon / 35 m/s = 24 deg yetadi; 35 da integral to'yinib dron yonlama uchdi
+    png_lead_max_deg: 25.0
+    # Tezlik-LOS burchagi shundan oshsa (o'tib ketgan / yonlama), PN lead integrali png_lead_decay_s bilan so'nadi
+    # (run 220633: o'tishda lead 35 deg tepaga to'yinib qoldi, dron 43 m ga ko'tarildi; nishon 15 m da)
+    png_lead_reset_deg: 50.0
+    png_lead_decay_s: 0.2
+    # mode 2 holati (2026-11-02): w = nishonning LOS ga perpendikulyar tezligi (3D, m/s), lead = w / V.
+    # Burchak holati dron 20 -> 45 m/s tezlashganda 11.9 deg da qolib, 31 m dagi to'qnashuv kursidan (ZEM 0.44 m)
+    # o'tib ketdi, miss 4.6 m (run 20261101_221916). Nishon tezligi bahosi w ni o'ziga tortadi (qo'shilmaydi):
+    # tortish tezligi png_ct_gain / png_ct_tau_s [1/s]. 0 = faqat PN
+    png_ct_gain: 1.0
+    png_ct_tau_s: 1.0
+    # APN: Singer KF3D nishon tezlanishi a_perp -> qo'shimcha lead png_apn_gain * a_perp * t_go / (2V).
+    # t_go chegarasi (s, TERMINAL ham) va tezlanish chegarasi (m/s^2)
+    png_apn_gain: 1.0
+    png_apn_tgo_max_s: 1.5
+    png_apn_max_acc: 8.0
+    png2_lag_gain: 0.7
+    # Tezlik oldinlash vaqti (s): setpoint = v_haqiqiy + a * tau. ~PX4 tezlik halqasi kechikishi (o'lchangan 0.4-0.5 s)
+    png_tau_v_s: 0.5
+    # LOS aylanish tezligi low-pass vaqt doimiysi (s)
+    png_rate_tau_s: 0.1
+    # |v| shundan kichik bo'lsa, asosiy yo'nalish LOS bo'ylab to'ldiriladi (osilib turgan holatdan start)
+    png_rate_min_speed: 5.0
+    # PN tezlanishining yo'nalishga aylantirishdan oldingi chegarasi (m/s^2); asl limit max_accel_lat/jerk
+    png_max_accel: 30.0
+    # Yo'nalish xatosi himoyasi (2026-11-02). png_mode 1 bilan (runs 210453-214805) PURSUIT boshidan 3 s da
+    # vel_d -18..-21 m/s (45 deg cheklovida ko'tarilish), mode 0 da -2..-3 edi: PN tuzatishi N*V.u ga
+    # proporsional, tezlik LOS dan og'sa yo'qoladi. Tezlik-LOS burchagi shundan oshsa (deg), ortig'i LOS tomon
+    # png_heading_err_gain [1/s / rad] bilan buriladi; undan kichik burchak (lead) PN ga qoladi. gain 0 = o'chiq
+    png_heading_err_max_deg: 25.0
+    png_heading_err_gain: 2.0
 
-    # 期望冲击速度上限 (m/s)
-    speed_cmd: 5.0
-
-    # 速度增量增益，减小可避免急剧加速导致大幅俯仰
-    d_gain: 1.0
+    # 追踪速度 (m/s)，锁定后直接作为目标速度（加速过程由 max_accel 限幅）。
+    # 5 m/s 追 2.5 m/s 的目标接近速度只有 ~2.5 m/s；Poligon K7 airframe MPC_XY_VEL_MAX=25
+    # 注意：vision_png.launch.py 的 speed_cmd 参数会覆盖这里
+    # Seboar S7-PRO: 83.3 m/s = 300 km/h（之前 55.6 m/s = 200 km/h, 70 m/s = 252 km/h）。
+    # S7 平飞极限 107 m/s 时前倾 ~77°，上仰 35° 的相机看不到前方目标；70 m/s 前倾 ~62°，
+    # 83 m/s 更接近相机视场上沿，目标可能从画面上沿飞出
+    speed_cmd: 83.3    # 300 km/h max (2026-11-02; oldin 35.0, undan oldin 111.1). launch speed_cmd default ham 83.3
+    # 速度指令变化率上限 (m/s²)。倾角 ≈ atan(a/g)：4 m/s² ≈ 22°，相机半垂直视场 ~21°。
+    # 不限幅时 PX4 按 MPC_ACC_HOR=8 加速（~40° 前倾），目标从画面上沿飞出。<=0 关闭
+    max_accel: 10.0   # S7 T/W ~9；加速前倾 ~45° 时上仰 35° 相机仍能看到地平线以上的目标
+    # 垂直于当前速度指令的分量（转向 LOS）单独限幅：合并限幅时加速到 83 m/s 用掉全部预算，
+    # 速度方向落后 LOS 5-10°，从静止目标下方 1.5-2.8 m 穿过（run 20261101_082809）。0 = 与 max_accel 合并
+    # 20 时一步跳到满额：0.7 -> 8.8° 滚转只用 40 ms，图像一帧跳 77 px，8.6 m 丢锁（run 20261101_084355）
+    max_accel_lat: 15.0
+    # 横向加速度变化率限幅 (m/s³)：从 0 到 15 m/s² 至少 0.25 s。0 = 关闭
+    max_jerk_lat: 60.0
 
     # ---- FOV 保持器（主动偏航跟踪）----
     # 将像素误差 ex 转化为偏航角速率 [rad/s]
     # 图像宽 1920px，最大误差 960px，期望最大偏航率 0.8 rad/s
     # k1_yaw — P 比例项 k2_yaw — D 微分项
     # k1_yaw = 0.8 / 960 ≈ 0.0008
-    k1_yaw: 0.0005
-    k2_yaw: 0.0002
+    k1_yaw: 0.001163  # [px] 0.0005 * 1397.2/599.9，角度增益不变（f=225: 0.00310）
+    k2_yaw: 0.000466  # [px] 0.0002 * 1397.2/599.9（f=225: 0.00124）
 
-    # ---- 垂直视场补偿（抵消前飞低头导致相机下倾）----
-    # ey<0 表示目标在画面上方，补偿 vz_cmd += k_ey * ey（使无人机上升）
-    # 图像高 1080px，最大误差 540px，期望最大补偿 3 m/s（触碰限幅上限）
-    # k_ey = 0.012，ey=-300px → 补偿 -3.6m/s（限幅后 -3m/s），强力防止目标跑出画面上方
-    k_ey: 0.012
+    # ---- 垂直 LOS 补偿 ----
+    # vz_cmd += k_ey * f * tan(LOS_v - dV_v)，限幅 ±3 m/s。LOS_v 为姿态补偿后的 NED 仰角，
+    # 不再用原始像素 ey（混有自身俯仰：减速抬头时指令俯冲，run 20261031_133811 从目标下方穿过）。
+    # 仰角差 5 deg → 0.22 m/s（与 f=429, k_ey=0.006 相同）。f=599.9 时 5 deg 等效 52.5 px
+    k_ey: 0.004276    # 0.0114 * 225/599.9（f=225: 0.0114）
 
     # ---- 起飞参数 ----
-    # NED z（负值 = 上升），目标待机高度 5m
-    standby_altitude: -6.0
+    # 相对地面的 NED z（负值 = 离地高度）：离地 1.5 m 待机/搜索空中目标
+    standby_altitude: -1.5
+    # PX4 上电时离地高度 (m)：地面上电起飞 = 0.0。PX4 本地 z 以上电位置为原点。
+    # Hand launch: the vehicle is powered on and held on a pole by a person standing on the ground, 1.5-2 m up
+    # -> set the power-on height here (approximate is fine: TAKE_OFF never commands a point below the release
+    # point). With 0.0 the standby height is measured from the hand, not the ground
+    start_agl_m: 1.75
+
+    # ---- Onboard operation (real vehicle, docs/RASPBERRY_PI.md) ----
+    # true: start in WAIT_TARGET on the ground, publish nothing; arm + take off only after the detector
+    # confirmed a target for launch_confirm_frames consecutive images. false: take off at start (old behaviour)
+    launch_on_detect: false
+    launch_confirm_frames: 3
+    # SEARCHING / TRACK_LOST longer than this (s): command RTL and stop guidance. <= 0: hover and search forever
+    no_target_rtl_s: 0.0
+    # What PX4 is told then: "land" = land in place (default; RTL would fly back to the power-on point,
+    # i.e. onto the handler) | "rtl" = return to launch (needs GPS / home, climbs to RTL_RETURN_ALT)
+    no_target_action: land
+    # Leaving offboard or disarming after offboard was active (RC mode switch, kill switch, PX4 failsafe):
+    # guidance stops for good instead of re-arming / forcing offboard again
+    abort_on_takeover: true
+    # takeoff done when armed and within 0.5 m of standby_altitude for this long (s); used when PX4 does not
+    # publish /fmu/out/hover_thrust_estimate (firmware without that DDS topic)
+    takeoff_hold_s: 2.0
+    # TAKE_OFF not finished after this many seconds (arm/offboard refused, no PX4 data, climb stalled):
+    # command LAND in place if armed (never disarms: the vehicle may be in the air) and stop guidance. <= 0: wait forever
+    takeoff_timeout_s: 30.0
+    # TAKE_OFF z setpoint is ramped at this speed (m/s) once armed instead of stepping to standby altitude
+    # (<= 0: step). No effect on a hand launch, where the target is the release point
+    takeoff_climb_speed: 1.0
+    # MAVLink system id of the pursuer for vehicle_command; 0 = taken from vehicle_status
+    # (flight controller MAV_SYS_ID, usually 1)
+    target_system: 0
+    # SEARCHING：在待机高度以起飞时航向为中心来回偏航扫描 search_sector_deg（<=0 关闭）
+    # 160 deg / 0.35 rad/s ≈ 8 s 一趟；相机 HFOV 116 deg，扫描覆盖 ±138 deg
+    search_sector_deg: 160.0
+    search_scan_rate: 0.35
 
     # ---- 目标丢失阈值 ----
-    # 惯性续飞阈值：丢失帧数低于此值时保持上一帧速度继续飞行（约 0.5s@30Hz检测）
+    # 惯性续飞阈值：丢失帧数低于此值时保持上一帧速度继续飞行（0.5 s @ 60 Hz 检测消息）
     coast_thresh: 30
-    # 悬停阈值：丢失帧数超过此值才真正切换 TRACK_LOST 悬停
+    # coast_thresh..lost_thresh：刹车悬停等待重新锁定（不再按陈旧方向全速 PNG）；超过 → TRACK_LOST
     lost_thresh: 90
+    # 检测器超过此时间无消息（节点崩溃/卡死）→ 视为丢失 (s)
+    detect_timeout_s: 0.3
+    # TRACK_LOST 搜索：回到 standby_altitude，同时向目标离开画面的一侧匀速偏航扫描
+    # 扫描偏航率 (rad/s)，0.5 ≈ 12.6 s 一圈；相机 HFOV 69°，30 fps 下每帧转 ~1°
+    search_yaw_rate: 0.5
+    # 回到待机高度的最大垂直速度 (m/s)
+    search_climb_speed: 1.5
+    # SEARCHING / TRACK_LOST -> PURSUIT 需要的连续 LOCKED 帧数（过滤单帧小框误检）
+    relock_confirm_frames: 6   # 0.1 s @ 60 Hz（30 fps 相机时为 3）
+
+    # ---- 最低高度保护 ----
+    # 所有速度指令：下降速度 <= alt_floor_gain * (alt - min_altitude)，低于 min_altitude 强制上升
+    min_altitude: 1.0        # 必须低于待机高度 1.5 m
+    alt_floor_gain: 1.0
+
+    # ---- 末段盲飞拦截 ----
+    # 距离估计 R = focal_length * target_width_m / bbox_w。target_width_m 由 GPS 距离 × bbox 宽度标定：
+    # 旧相机 f=429 时中位数 0.55-0.60。s7_analog f=225（run 20261031_162132）：6 m: 0.60, 9 m: 0.66,
+    # 11-14 m: 0.75-0.78, 25 m: 0.87（框有下限）。0.55 时距离低估 ~30%
+    # s7_hd f=599.9（scripts/score_detector_truth.py，run 20261031_183637，YOLO 正确框 × Poligon 真值距离）：
+    # 5-10 m: 0.60, 10-15 m: 0.61, 15-20 m: 0.85, 20-25 m: 0.77。0.75 时 10 m 处距离高估 ~25%，末段触发太晚
+    # Ground truth bo'yicha haqiqiy kenglik ~0.98 m (< 20 m, run 20261101_085656), lekin masofa chegaralari
+    # (terminal_range_m, below_*_range_m, close_range_m) 0.65 ga sozlangan: 0.98 bilan pastdan yaqinlashish
+    # og'ishi haqiqiy 15 m gacha qoladi va dron 0.65-0.86 m pastdan o'tadi (run 20261101_090058, _090406);
+    # 0.65 bilan birinchi o'tish 3 marta CONTACT. 0.98 ga o'tilsa, chegaralarni x1.5 qilish kerak
+    # 2026-11-01 batch M1_orbit6 (runs 121318/121536/121734): 0.65 bilan est = 0.4-0.6 x GPS, TERMINAL haqiqiy
+    # 20-35 m da yoqilib, ko'r uchish 0/3 MISS. 0.98 ga o'tildi; close/approach/below_* x1.5 (haqiqiy masofa
+    # o'zgarmasin), terminal_range_m 18 qoldi -> TERMINAL endi haqiqiy ~18 m da (oldin ~27 m)
+    target_width_m: 0.98
+    # bbox 宽度 < range_min_bbox_px 时距离估计无效（框宽下限 ~7 px：45 m 处估计 17.7 m，触发末段盲飞）。
+    # 下限是检测器像素下限，不随 f 缩放：f=599.9 时 10 px ≈ 45 m（f=225 时 ≈ 17 m）
+    range_min_bbox_px: 10
+    # 丢失时估计距离 < terminal_range_m（实测 5-11 m 常丢锁）→ 按估计目标运动飞向拦截点，
+    # 持续 min(t_go + terminal_margin_s, terminal_max_s)，不刹车、不爬升；之后仍未重新锁定 → TRACK_LOST
+    terminal_range_m: 18.0   # 12 时 13 m 丢锁只做惯性直飞，横向偏 2.5 m（run 20261031_134552）
+    terminal_margin_s: 0.5
+    terminal_max_s: 3.0
+    # 目标速度估计：此时间窗内目标位置估计的线性回归 (s)；超过 max_target_speed 视为噪声
+    target_vel_window_s: 0.6
+    # 15 -> 18 (2026-11-02): 14 m/s nishonda >15 bo'lib nolga tushardi; 25 da 23.6 m/s xato baho o'tib ketdi
+    # (run 221254). Chegaradan oshsa oldingi yaxshi baho 1 s saqlanadi. png_mode 2 da |w| chegarasi ham
+    max_target_speed: 18.0
+    # Nishon holati manbai (2026-11-02). 0 = faqat bbox regressiyasi (eski). 1 = detektorning TargetKF3D
+    # holati (/target_state), yaroqsiz bo'lsa regressiya. range_est_ va barcha masofa chegaralari bbox'da qoladi.
+    # Offline, Poligon truth bilan (12 patrol run 202159-210850): LOS'ga perpendikulyar tezlik xatosi median
+    # KF3D 0.69 / 0.74 m/s (<15 / 15-30 m), regressiya 1.16 / 1.38 m/s
+    target_state_source: 1
+    # KF3D shuncha o'lchov yig'magan bo'lsa ishlatilmaydi: dastlabki ~30 yangilanishda perp xato p90 > 10 m/s
+    target_state_min_updates: 30
+    # Oxirgi qo'shilgan o'lchovdan / xabar vaqtidan maksimal farq (s)
+    target_state_max_age_s: 0.15
+    # LOS bo'ylab tezlik komponentini tashlash: KF3D da u bbox-kenglik masofasidan, 30-60 m da median xato 11 m/s
+    target_state_vel_perp_only: true
+    # KF3D faqat range_est_ shundan kichik bo'lsa (m). A/B 213800 vs 214355: <30 m da KF3D yaxshiroq
+    # (0.46/0.86 vs 0.80/0.92 m/s), uzoqda yomonroq (30-60 m 1.90 vs 1.63, >60 m 2.04 vs 0.92). <= 0 = har doim
+    target_state_max_range_m: 30.0
+    # 近距离减速：估计距离 < approach_range_m → 速度指令 approach_speed（<=0 关闭）。
+    # 检测器每米多拿帧、盲飞段更短、PNG 修正横向误差的时间更长（run 20261031_125250 横向偏 0.45 m 擦过）
+    # 默认关闭：run 20261031_134800 中 8 -> 6 m/s 的减速占用了 max_accel 预算，正好在需要横向修正时
+    approach_range_m: 22.5   # 15 x1.5 (target_width 0.65 -> 0.98)
+    approach_speed: 0.0
+    # 近距离（估计距离 < close_range_m）：速度指令加速度限幅 max_accel_close，偏航 P 增益 k1_yaw_close。
+    # 远处的 4 m/s² 限幅是为了加速时前倾不让目标出画面；近处 PNG 需要更大横向加速度，目标角速度也更大
+    close_range_m: 15.0      # 10 x1.5 (target_width 0.65 -> 0.98)
+    max_accel_close: 15.0
+    k1_yaw_close: 0.002795  # [px] 0.0012 * 1397.2/599.9（f=225: 0.00745）
+
+    # ---- Oxirgi metrlar (2026-11-02, run 20261101_202159 tahlili) ----
+    # 40 m/s da oxirgi 10 m ~0.25 s: PX4 tezlik halqasi va jerk limiti tuzatishga ulgurmaydi, xato 20-35 m da
+    # tuzatilishi kerak. Masofalar baholangan (est ~1.2x GPS < 15 m).
+    # Baholangan masofa < hold_speed_range_m: tezlik kirishdagi qiymatda ushlanadi (tezlanish to'xtaydi). 0 = o'chiq
+    # 2026-11-02: 35 m/s cheklovi bilan o'chirildi (run 215513 da tezlanish o'rtasida 22.8 m/s ni ushlab qoldi)
+    hold_speed_range_m: 0.0
+    # Ushlanadigan tezlikning pastki chegarasi: o'tib ketgandan keyin 30 m ichida 1-5 m/s da qayta ushlansa,
+    # keyingi o'tishlar 4-12 m/s da sudralardi (runs 20261101_203723/_203922)
+    hold_speed_min_ms: 20.0
+    # Baholangan masofa < png_boost_range_m: PNG kuchaytirish x png_gain_boost, yon jerk limiti max_jerk_lat_boost,
+    # haqiqiy tezlikning PNG yo'nalishiga perpendikulyar kechikishi png_lag_gain bilan qaytariladi. 0 = o'chiq
+    png_boost_range_m: 45.0
+    # 2026-11-02: boost o'chirildi (1.5 -> 1.0): 0.4-0.5 s kechikish bilan N=6 tebranishni kuchaytirardi.
+    # png_lag_gain 0.5 -> 0: png_mode 1 yo'nalishni haqiqiy tezlikdan quradi (kod ham mode 1 da o'chiradi)
+    png_gain_boost: 1.0
+    max_jerk_lat_boost: 150.0
+    png_lag_gain: 0.0
+
+    # ---- 纯追踪混合 ----
+    # 速度方向 = (1-m) * PNG 方向 + m * 实测 LOS 方向。PNG 角度积分不消除已累积的横向偏差
+    # （静止目标 run 20261031_163741：最后 15 m 横向偏 1.3-1.9 m 未修正）。静止目标 1.0，机动目标 0.0
+    # 注意：vision_png.launch.py 的 pursuit_mix 参数会覆盖这里
+    pursuit_mix: 0.0
+    # 以下仅在 pursuit_mix > 0 时生效。
+    # 从下方接近：速度方向比 LOS 低 approach_below_deg，目标留在天空背景（YOLO 在草地背景下几乎检测不到）。
+    # 估计距离 below_blend_range_m -> below_final_range_m 偏置线性减到 0；距离未知（bbox < range_min_bbox_px）= 全偏置
+    # 10 时 80 m 外瞄准点在目标下方 14 m（地面以下）：追踪机贴地 1 m 飞行，目标仰角接近时增大到 >22°，
+    # 前倾 -62° 时从画面上沿飞出（run 20261101_081456）。3°：80 m 处低 ~4 m，20 m 处低 ~1 m
+    approach_below_deg: 3.0
+    # 16 -> 7 m 时最后 4-6 m 才对准目标，40 m/s 下速度方向来不及转：从目标下方 1.4-2.2 m 穿过
+    # （run 20261101_082013）。30 -> 15 m：最后 15 m 纯追踪
+    # 30 -> 15 m: og'ish haqiqiy 15 m gacha qolib, dron 0.2-1 m pastdan o'tdi; 0 deg: 80 m dan nishon balandligiga
+    # erta chiqib, nishon ufq fonida 66 m da yo'qoldi (run 20261101_091409). O'rta variant: 40 -> 25 m
+    below_blend_range_m: 60.0   # 40 x1.5 (target_width 0.65 -> 0.98)
+    below_final_range_m: 37.5   # 25 x1.5
+    # 速度滞后补偿：指令减去 los_perp_gain × 实测速度垂直于期望方向的分量
+    los_perp_gain: 1.0
+
+    # ---- 视场保护 ----
+    # 目标中心在画面上方 fov_guard_top_frac 比例内：速度指令不超过当前速度（不再加速、前倾不再增大）；
+    # 在 fov_guard_top_frac/2 以内：指令 = 当前速度 - fov_guard_decel_ms（抬头，目标回到画面内）。0 = 关闭
+    fov_guard_top_frac: 0.25
+    fov_guard_decel_ms: 3.0
 
     # ---- 统计参数 ----
-    # 命中判定半径 (m)
-    hit_radius: 0.8
-    # CSV 输出路径（空 = ~/ros2_ws/logs/uav_vision_png/vpng_intercept_stats.csv，目录自动创建）
+    # GPS 接近半径 (m)：只写日志，不改变导引（真实接触见 poligon_results.json）
+    reach_radius: 0.8
+    # CSV 输出路径（空 = ~/ros2_ws/logs/uav_vision_png/vpng_pursuit_stats.csv，目录自动创建）
     csv_path: ""
+    # 任务日志目录：mission_events.log / mission_telemetry.csv（空 = csv_path 所在目录）
+    log_dir: ""

@@ -1,0 +1,12 @@
+# Default profile: the camera the base params.yaml files are tuned for (1920x1080, f = 599.9 px).
+# Only the real target size (0.4 m drone) and the image size differ from the base params; bringup.launch.py loads one profile file for every node.
+uav_camera:
+  ros__parameters:
+    width: 1920
+    height: 1080
+uav_vision_png:
+  ros__parameters:
+    target_width_m: 0.4
+uav_vision_dectect:
+  ros__parameters:
+    kf3d_target_width: 0.4

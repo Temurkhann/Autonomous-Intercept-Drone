@@ -1,14 +1,14 @@
 
-# Precise Interception Multicopter (IBVS + PNG)
+# Precise Pursuit Multicopter (IBVS + PNG)
 
-该部分为无人机视觉伺服拦截部分详解，具体内容参考 IEEE T-IE 2025 论文："Precise Interception Flight Targets by Image-based Visual Servoing of Multicopter"。  
-该部分主要实现了论文中提出的结合 图像视觉伺服 (IBVS) 与 比例导引 (PNG) 的控制方案，通过单目相机实现对非合作飞行目标的拦截效果。
+该部分为无人机视觉伺服追踪部分详解，具体内容参考 IEEE T-IE 2025 论文："Precise Interception Flight Targets by Image-based Visual Servoing of Multicopter"。  
+该部分主要实现了论文中提出的结合 图像视觉伺服 (IBVS) 与 比例导引 (PNG) 的控制方案，通过单目相机实现对非合作飞行目标的追踪效果。
 
 ## 🚀 核心特性
 
-- **IBVS + PNG 融合控制**：将比例导引律引入视觉伺服框架，通过控制速度向量角（Velocity Angle）而非直接位置控制，使拦截轨迹更平滑，显著降低末端过载。
-- **视野保持控制器 (FOV Holding)**：专门设计了针对图像平面误差的补偿控制器，确保目标在拦截过程中始终处于相机视野中心。
-- **多状态机管理**：包含起飞 (Take-off)、目标检测 (Detecting)、追踪拦截 (Tracking) 和目标丢失处理 (Loss Handling) 完整逻辑。
+- **IBVS + PNG 融合控制**：将比例导引律引入视觉伺服框架，通过控制速度向量角（Velocity Angle）而非直接位置控制，使追踪轨迹更平滑，显著降低末端过载。
+- **视野保持控制器 (FOV Holding)**：专门设计了针对图像平面误差的补偿控制器，确保目标在追踪过程中始终处于相机视野中心。
+- **多状态机管理**：包含起飞 (Take-off)、目标检测 (Detecting)、追踪追踪 (Tracking) 和目标丢失处理 (Loss Handling) 完整逻辑。
 - **PX4 Offboard 模式集成**：完美兼容 PX4 固件，支持速度环 e 姿态角速率环切换控制。
 
 ## 🧠 算法原理
@@ -32,11 +32,11 @@ $$
 \end{cases}
 $$
 
-其中 $K_y, K_z$ 为导航增益（代码中对应 kv, kz），通过这种方式可以使无人机平滑地切入目标的拦截路径。
+其中 $K_y, K_z$ 为导航增益（代码中对应 kv, kz），通过这种方式可以使无人机平滑地切入目标的追踪路径。
 
 ### 视野保持层 (FOV Holding Layer)
 
-为提高拦截过程中的鲁棒性，系统通过控制无人机姿态和速度来最小化图像平面误差 $e = [e_x, e_y]^T$：
+为提高追踪过程中的鲁棒性，系统通过控制无人机姿态和速度来最小化图像平面误差 $e = [e_x, e_y]^T$：
 
 - **水平方向 ($e_x$) 控制**：设计偏航角速度 PD 控制器，使目标始终处于图像横向中心：
 
@@ -59,12 +59,12 @@ e_x \rightarrow 0 \\
 \end{cases}
 $$
 
-确保拦截全过程的 2D 可见性。
+确保追踪全过程的 2D 可见性。
 
 ### 控制层 (Control Layer)
 
 - **速度模式**：用于初始阶段接近目标。
-- **角速率/升力模式**：用于末端高动态拦截。系统计算期望加速度 $a_d$，并将其转化为期望姿态 $R_d$ 和期望升力 $f_d$：
+- **角速率/升力模式**：用于末端高动态追踪。系统计算期望加速度 $a_d$，并将其转化为期望姿态 $R_d$ 和期望升力 $f_d$：
 
 $$
 n_{fd} = \frac{a_d - g}{\|a_d - g\|}
@@ -78,7 +78,7 @@ $$
 
 - **Take-off**: 节点启动后会自动尝试解锁（Arm）并切换至 Offboard 模式，升至预设的 `standby_height`。
 - **Image Detect**: 此时程序会监听 `/fmu/out/hover_thrust_estimate`。注意： 必须等到 PX4 估计出稳定的悬停推力（hover_flag 为 true）后，系统才会允许进入追踪状态，以保证末端升力控制的准确性。
-- **Tracking**: 当目标识别稳定超过 100 帧且目标未丢失时，进入 PNG 引导拦截。
+- **Tracking**: 当目标识别稳定超过 100 帧且目标未丢失时，进入 PNG 引导追踪。
 - **Detect Loss**: 如果目标丢失超过 60 帧，无人机将自动进入悬停（Hover）状态以确保安全。
 
 ### 2. 关键参数配置
@@ -88,7 +88,7 @@ $$
 - **foc**: 相机焦距（默认 544.0）。
 - **kv / kz**: PNG 导航增益（默认 7.0）。
 - **k1 / k2**: 视野保持器的 PD 参数。
-- **d_gain**: 拦截时的速度增益（默认 4.0 m/s）。
+- **d_gain**: 追踪时的速度增益（默认 4.0 m/s）。
 
 ### 3. 话题接口
 

@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Fast DDS profile for the 1920x1080@60 /camera/image stream (6.2 MB per frame).
+
+  With the default shared-memory transport (512 KB segment) only ~50% of the frames
+  published by the simulator reached the detector, with ~100 gaps > 100 ms per minute, also when
+  the detector needed 6 ms per frame (runs 20261101_175710-184550). Near the target such a
+  gap is metres of flight: the target moved 200-800 px between two delivered frames.
+  With this profile: 98.9% delivered, no gap > 100 ms (run 20261101_185248).
+
+  A 64 MB segment holds ~10 frames, so a frame is not dropped while the reader is still
+  copying the previous one. UDP stays as a fallback for other hosts.
+  Used through FASTRTPS_DEFAULT_PROFILES_FILE: set by
+  bringup.launch.py (subscribers) unless already set, and by docker/compose.yaml.
+-->
+<profiles xmlns="http://www.eprosima.com/XMLSchemas/fastRTPS_Profiles">
+    <transport_descriptors>
+        <transport_descriptor>
+            <transport_id>shm_camera</transport_id>
+            <type>SHM</type>
+            <segment_size>67108864</segment_size>
+            <port_queue_capacity>4096</port_queue_capacity>
+        </transport_descriptor>
+        <transport_descriptor>
+            <transport_id>udp_camera</transport_id>
+            <type>UDPv4</type>
+            <sendBufferSize>8388608</sendBufferSize>
+            <receiveBufferSize>8388608</receiveBufferSize>
+        </transport_descriptor>
+    </transport_descriptors>
+
+    <participant profile_name="camera_shm" is_default_profile="true">
+        <rtps>
+            <userTransports>
+                <transport_id>shm_camera</transport_id>
+                <transport_id>udp_camera</transport_id>
+            </userTransports>
+            <useBuiltinTransports>false</useBuiltinTransports>
+        </rtps>
+    </participant>
+</profiles>

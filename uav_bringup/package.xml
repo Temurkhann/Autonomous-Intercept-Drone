@@ -11,11 +11,11 @@
 
   <exec_depend>launch</exec_depend>
   <exec_depend>launch_ros</exec_depend>
-  <exec_depend>uav_target_sim</exec_depend>
+  <exec_depend>uav_camera</exec_depend>
   <exec_depend>uav_vision_dectect</exec_depend>
   <exec_depend>uav_vision_png</exec_depend>
   <exec_depend>uav_rl_guidance</exec_depend>
-  <exec_depend>uav_png_intercept</exec_depend>
+  <exec_depend>uav_png_pursuit</exec_depend>
 
   <export>
     <build_type>ament_cmake</build_type>

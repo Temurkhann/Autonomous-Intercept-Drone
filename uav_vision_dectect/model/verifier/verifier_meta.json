@@ -1,0 +1,11 @@
+{
+  "patch": 32,
+  "ctx": 2.0,
+  "min_side": 16,
+  "color": "BGR",
+  "scale": "1/255",
+  "logit_thresh_recall98": 1.8020896911621094,
+  "val_neg_pass_at_thresh": 0.0005184033177812338,
+  "val_acc": 0.9959166666666667,
+  "data": "/home/temurkhan/yolo_retrain/data_v1"
+}

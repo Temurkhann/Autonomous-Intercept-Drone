@@ -20,7 +20,7 @@ except NameError:
 output_dir = os.path.join(base_dir, 'plots_output')
 os.makedirs(output_dir, exist_ok=True)
 
-csv_file = os.path.join(base_dir, 'vpng_intercept_stats_circle.csv')
+csv_file = os.path.join(base_dir, 'vpng_pursuit_stats_circle.csv')
 if not os.path.exists(csv_file):
     print(f"找不到 CSV 文件：{csv_file}")
     sys.exit(1)
@@ -40,14 +40,14 @@ vx      = raw['vx'].values; vy      = raw['vy'].values; vz      = raw['vz'].valu
 V_total = np.sqrt(vx**2 + vy**2 + vz**2)
 state   = raw['state'].values
 
-idx_hit = np.argmin(dist)
-min_dist = dist[idx_hit]
-t_hit = t[idx_hit]
+idx_cpa = np.argmin(dist)
+min_dist = dist[idx_cpa]
+t_cpa = t[idx_cpa]
 
-print('=== 拦截统计 ===')
+print('=== 追踪统计 ===')
 print(f'飞行时长：{t[-1]:.2f} s')
-print(f'最近接距离：{min_dist:.4f} m（t={t_hit:.2f} s）')
-print(f'最终速度：{V_total[idx_hit]:.2f} m/s')
+print(f'最近接距离：{min_dist:.4f} m（t={t_cpa:.2f} s）')
+print(f'最终速度：{V_total[idx_cpa]:.2f} m/s')
 
 # ========== 2. 三维轨迹图 ==========
 # 1. 提取绘图坐标 (NED -> Visual Up-is-Z)
@@ -64,23 +64,23 @@ base_height = 8
 width_ratio = r_e / r_n if r_n > 0.1 else 1.0
 dynamic_width = max(8, min(16, base_height * width_ratio))
 
-fig1 = plt.figure('三维拦截轨迹', figsize=(dynamic_width, base_height))
+fig1 = plt.figure('三维追踪轨迹', figsize=(dynamic_width, base_height))
 ax1 = fig1.add_subplot(111, projection='3d')
 
 # 4. 强制执行 1:1:1 的物理空间比例
 ax1.set_box_aspect((r_e, r_n, r_u))
 
-ax1.plot(plot_self_e, plot_self_n, plot_self_u, 'b-', linewidth=1.5, label='拦截机轨迹')
+ax1.plot(plot_self_e, plot_self_n, plot_self_u, 'b-', linewidth=1.5, label='追踪机轨迹')
 ax1.plot(plot_tgt_e,  plot_tgt_n,  plot_tgt_u,  'r--', linewidth=1.5, label='目标机轨迹')
 
-ax1.plot([plot_self_e[0]], [plot_self_n[0]], [plot_self_u[0]], 'bs', markersize=8, label='拦截机起点')
-ax1.plot([plot_self_e[-1]], [plot_self_n[-1]], [plot_self_u[-1]], 'b^', markersize=8, color='cyan', label='拦截机终点')
+ax1.plot([plot_self_e[0]], [plot_self_n[0]], [plot_self_u[0]], 'bs', markersize=8, label='追踪机起点')
+ax1.plot([plot_self_e[-1]], [plot_self_n[-1]], [plot_self_u[-1]], 'b^', markersize=8, color='cyan', label='追踪机终点')
 ax1.plot([plot_tgt_e[0]], [plot_tgt_n[0]], [plot_tgt_u[0]], 'rs', markersize=8, label='目标机起点')
-ax1.plot([plot_tgt_e[idx_hit]], [plot_tgt_n[idx_hit]], [plot_tgt_u[idx_hit]], 'k*', markersize=14, label='命中点')
+ax1.plot([plot_tgt_e[idx_cpa]], [plot_tgt_n[idx_cpa]], [plot_tgt_u[idx_cpa]], 'k*', markersize=14, label='接触点')
 
 ax1.legend(loc='best')
 ax1.set_xlabel('East (m)'); ax1.set_ylabel('North (m)'); ax1.set_zlabel('Up (m)')
-ax1.set_title(f'三维拦截轨迹 (严格等比例)  |  最近接距离 = {min_dist:.3f} m')
+ax1.set_title(f'三维追踪轨迹 (严格等比例)  |  最近接距离 = {min_dist:.3f} m')
 
 # 调整初始视角，更利于观察较长的 East 轴
 ax1.view_init(elev=20, azim=-60)
@@ -91,10 +91,10 @@ fig1.savefig(os.path.join(output_dir, '1_3D_Trajectory.png'), dpi=300, bbox_inch
 # ========== 3. 相对距离随时间变化 ==========
 fig2, ax2 = plt.figure('相对距离', figsize=(10, 4)), plt.gca()
 ax2.plot(t, dist, 'b-', linewidth=1.8)
-ax2.axvline(t_hit, color='r', linestyle='--', linewidth=1.5, label=f'命中 t={t_hit:.2f}s')
+ax2.axvline(t_cpa, color='r', linestyle='--', linewidth=1.5, label=f'接触 t={t_cpa:.2f}s')
 ax2.axhline(min_dist, color='k', linestyle=':', linewidth=1.2, label=f'最近 {min_dist:.3f}m')
 ax2.set_xlabel('时间 (s)'); ax2.set_ylabel('相对距离 (m)')
-ax2.set_title('拦截机与目标机相对距离')
+ax2.set_title('追踪机与目标机相对距离')
 ax2.grid(True); ax2.set_ylim([0, np.max(dist)*1.1]); ax2.legend()
 fig2.savefig(os.path.join(output_dir, '2_Relative_Distance.png'), dpi=300, bbox_inches='tight')
 
@@ -105,10 +105,10 @@ ax3a.plot(t, vy, 'g-', linewidth=1.2, label='vy(E)')
 ax3a.plot(t, vz, 'b-', linewidth=1.2, label='vz(D)')
 ax3a.plot(t, V_total, 'k-', linewidth=2, label='|V|')
 ax3a.legend(loc='best'); ax3a.set_xlabel('时间 (s)'); ax3a.set_ylabel('速度 (m/s)')
-ax3a.set_title('拦截机速度（NED）'); ax3a.grid(True)
+ax3a.set_title('追踪机速度（NED）'); ax3a.grid(True)
 
 ax3b.plot(t, V_total, 'k-', linewidth=1.8)
-ax3b.axvline(t_hit, color='r', linestyle='--', linewidth=1.5, label='命中')
+ax3b.axvline(t_cpa, color='r', linestyle='--', linewidth=1.5, label='接触')
 ax3b.set_xlabel('时间 (s)'); ax3b.set_ylabel('合速度 (m/s)')
 ax3b.set_title('合速度 |V|'); ax3b.legend(); ax3b.grid(True)
 fig3.tight_layout()
@@ -150,7 +150,7 @@ fig5, (ax5a, ax5b) = plt.subplots(1, 2, num='像素误差', figsize=(12, 5))
 ax5a.plot(t, ex, 'b-', linewidth=1.2, label='ex（水平）')
 ax5a.plot(t, ey, 'r-', linewidth=1.2, label='ey（垂直）')
 ax5a.axhline(0, color='k', linestyle=':', linewidth=1)
-ax5a.axvline(t_hit, color='k', linestyle='--', linewidth=1.2, label='命中')
+ax5a.axvline(t_cpa, color='k', linestyle='--', linewidth=1.2, label='接触')
 ax5a.legend(loc='best'); ax5a.set_xlabel('时间 (s)'); ax5a.set_ylabel('像素误差 (px)')
 ax5a.set_title('视场像素误差（相对图像中心）'); ax5a.grid(True)
 
@@ -170,19 +170,19 @@ fig5.savefig(os.path.join(output_dir, '5_Pixel_Error.png'), dpi=300, bbox_inches
 # ========== 7. 二维俯视图（XY 平面，NED North-East）==========
 fig6, ax6 = plt.figure('俯视轨迹', figsize=(8, 8)), plt.gca()
 
-ax6.plot(self_y, self_x, 'b-', linewidth=2, label='拦截机')
+ax6.plot(self_y, self_x, 'b-', linewidth=2, label='追踪机')
 ax6.plot(tgt_y, tgt_x, 'r--', linewidth=2, label='目标机')
-ax6.plot(self_y[0], self_x[0], 'bs', markersize=10, label='拦截机起点')
+ax6.plot(self_y[0], self_x[0], 'bs', markersize=10, label='追踪机起点')
 ax6.plot(tgt_y[0], tgt_x[0], 'rs', markersize=10, label='目标机起点')
-ax6.plot(self_y[idx_hit], self_x[idx_hit], 'k*', markersize=14, label=f'命中点({min_dist:.3f}m)')
+ax6.plot(self_y[idx_cpa], self_x[idx_cpa], 'k*', markersize=14, label=f'接触点({min_dist:.3f}m)')
 
-theta = np.linspace(0, 2*np.pi, 100); hit_r = min_dist
-ax6.plot(tgt_y[idx_hit] + hit_r*np.cos(theta), 
-         tgt_x[idx_hit] + hit_r*np.sin(theta), 
+theta = np.linspace(0, 2*np.pi, 100); cpa_r = min_dist
+ax6.plot(tgt_y[idx_cpa] + cpa_r*np.cos(theta), 
+         tgt_x[idx_cpa] + cpa_r*np.sin(theta), 
          'k:', linewidth=1.2, label='最近接圆')
 
 ax6.legend(loc='best'); ax6.set_xlabel('East (m)'); ax6.set_ylabel('North (m)')
-ax6.set_title(f'俯视拦截轨迹  |  最近接 = {min_dist:.3f} m  @  t = {t_hit:.2f} s')
+ax6.set_title(f'俯视追踪轨迹  |  最近接 = {min_dist:.3f} m  @  t = {t_cpa:.2f} s')
 ax6.set_aspect('equal'); ax6.grid(True)
 fig6.savefig(os.path.join(output_dir, '6_2D_Top_View.png'), dpi=300, bbox_inches='tight')
 

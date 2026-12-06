@@ -4,11 +4,11 @@
   <name>uav_vision_png</name>
   <version>1.0.0</version>
   <description>
-    Vision-based Proportional Navigation Guidance (PNG) for UAV interception.
+    Vision-based Proportional Navigation Guidance (PNG) for UAV pursuit.
     Subscribes to /camera_detect_result (uav_common_msg/RectMsg) to compute
-    LOS angles purely from pixel data, then commands px4_1 to intercept the
-    target UAV (px4_2) controlled by uav_target_sim.
-    Target GPS position is read ONLY for statistics/logging, NOT for guidance.
+    LOS angles purely from pixel data, then commands px4_1 to pursue the
+    detected target.
+    Target GPS (px4_2), when published, is read ONLY for statistics/logging, NOT for guidance.
   </description>
   <maintainer email="developer@uav.local">uav_dev</maintainer>
   <license>Apache-2.0</license>

@@ -407,10 +407,7 @@ void uav_chase::take_off()
     if (offboard_setpoint_counter_ == 500) {
 	this->publish_vehicle_command(VehicleCommand::VEHICLE_CMD_DO_SET_MODE, 1, 6);
 	this->arm();}
-	// SITL仿真
-	this->publish_vehicle_command(VehicleCommand::VEHICLE_CMD_DO_SET_MODE, 1, 6);
-	this->arm();
-	
+
 	publish_offboard_control_mode();
 	// publish_trajectory_setpoint(0,0,-standby_height,-3.14);
 	publish_trajectory_setpoint(0, 0, -standby_height, this->yaw);
@@ -458,7 +455,7 @@ void uav_chase::tracker()
         {this->LOS_function();}
         else if(lost_track<30)
         {
-        //丢失目标小于30帧但是大于1帧则可能误识别，继续冲击
+        //丢失目标小于30帧但是大于1帧则可能误识别，继续接近
             if(Vt.norm()>1)
             {
                 publish_offboard_control_mode_att();

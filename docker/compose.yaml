@@ -1,7 +1,7 @@
 # Dev container for Autonomous-Intercept-Drone. See docs/DOCKER.md.
 # Use docker/dev.sh rather than calling this directly: it sets UID/GID and
 # the X11 access rule.
-name: intercept
+name: pursuit
 
 services:
   dev:
@@ -13,9 +13,9 @@ services:
         ORT_GPU: ${ORT_GPU:-0}
         USER_UID: ${HOST_UID:-1000}
         USER_GID: ${HOST_GID:-1000}
-    image: intercept-dev:humble
-    container_name: intercept-dev
-    hostname: intercept-dev
+    image: pursuit-dev:humble
+    container_name: pursuit-dev
+    hostname: pursuit-dev
     init: true
     stdin_open: true
     tty: true
@@ -25,19 +25,31 @@ services:
     environment:
       DISPLAY: ${DISPLAY:-:0}
       QT_X11_NO_MITSHM: "1"
+      # 64 MB SHM segment for the camera stream: the Fast DDS default delivered ~50% of the frames
+      FASTRTPS_DEFAULT_PROFILES_FILE: /home/dev/ros2_ws/src/uav_bringup/config/fastdds_camera.xml
       NVIDIA_VISIBLE_DEVICES: all
-      NVIDIA_DRIVER_CAPABILITIES: all   # compute for ONNX Runtime, graphics for Gazebo
+      NVIDIA_DRIVER_CAPABILITIES: all   # compute for ONNX Runtime
     volumes:
       # Repo, edited on the host, built inside
       - ..:/home/dev/ros2_ws/src
       # CSV / run logs written by the nodes, visible on the host in ./logs
       - ../logs:/home/dev/ros2_ws/logs
+      # Telegram status bot credentials (TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID), read by
+      # uav_bringup telegram_status.py. Kept outside the repo; create it on the host first.
+      - ${HOME}/.config/uav_telegram.env:/home/dev/.config/uav_telegram.env:ro
       # colcon outputs in named volumes: survive container rebuilds, fast incremental builds
       - ws_build:/home/dev/ros2_ws/build
       - ws_install:/home/dev/ros2_ws/install
       - ws_log:/home/dev/ros2_ws/log
-      # X11 socket for the Gazebo GUI and detector windows
+      # X11 socket for the detector windows
       - /tmp/.X11-unix:/tmp/.X11-unix:rw
+    # USB camera for uav_camera (bringup camera:=true), always /dev/video0 inside the container.
+    # Set CAMERA_DEV in docker/.env (prefer a stable /dev/v4l/by-id/... path); the device must be
+    # plugged in when the container starts.
+    devices:
+      - ${CAMERA_DEV:-/dev/video0}:/dev/video0
+    group_add:
+      - video
     deploy:
       resources:
         reservations:
