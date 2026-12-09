@@ -8,3 +8,6 @@ __pycache__/
 
 # Host-specific docker compose settings (CAMERA_DEV)
 docker/.env
+
+# Local Claude Code settings (machine-specific paths)
+.claude/settings.local.json

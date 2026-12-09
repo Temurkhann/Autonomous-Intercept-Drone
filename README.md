@@ -239,6 +239,7 @@ Bu bo'lim OS qayta o'rnatilgandan keyin loyihani noldan ishga tushirish uchun. L
 | `logs/` | repo ichida, gitignored | Uchish loglari va CSV. Kerak bo'lsa alohida arxivlang |
 | `*.engine` | gitignored | TensorRT engine'lar, qayta quriladi |
 | `uav_vision_dectect/model/aerial/aerial_s_v1.onnx` (38 MB) | gitignored | Repo'ga `git add -f` bilan majburan qo'shilgan. `.pt` fayli repo'dan tashqarida, uni alohida zaxiralang |
+| **`~/Desktop/Projects/models/`** (ichida `aerial_s_v1.pt`) | repo'dan tashqarida | `uav_vision_dectect/config/params.yaml` dagi `aerial_pt_path` shu yo'lga qattiq bog'langan. Yangi OS da papkani xuddi shu joyga qaytaring yoki `aerial_pt_path` ni yangilang (username boshqa bo'lsa albatta) |
 | `~/yolo_retrain`, `~/.venvs` | home papka | YOLO qayta o'qitish ishlari va Python venv'lar. Alohida zaxiralang (repo'da emas) |
 | SSH kalit / `gh` login | `~/.ssh`, `~/.config/gh` | Yangi OS da qayta sozlanadi (2-qadam) |
 
@@ -317,6 +318,8 @@ Docker'siz Ubuntu 22.04 uchun: `scripts/setup_env.sh [--gpu]`.
 ROS 2 Humble, PX4 v1.16.2 (`px4_msgs` `release/1.16`), Micro-XRCE-DDS Agent v2.4.3, ONNX Runtime 1.20.1, Ubuntu 22.04 konteyner. Bularning hammasi `docker/Dockerfile` va `scripts/setup_env.sh` da qotirilgan.
 
 ### 8. OS o'chirishdan OLDIN zaxiralash ro'yxati (checklist)
+
+Avtomatik zaxira: `bash scripts/backup_before_wipe.sh /media/<flesh>/drone-backup` (qo'shimcha: `--with-secrets` bilan `~/.ssh` va Telegram env ham arxivga kiradi). Natija `drone-backup-<sana>.tar.gz` fayli. Uni shifrlangan joyda saqlang. Tiklash: `tar xzf drone-backup-*.tar.gz -C ~`.
 
 Repo faqat kodni saqlaydi. Quyidagilarni alohida flash/disk/bulutga nusxalang:
 
