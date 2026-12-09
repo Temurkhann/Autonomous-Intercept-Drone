@@ -67,6 +67,10 @@ def main():
                                          "instead of the equidistant --lens-fov assumption")
     ap.add_argument("--target-width", type=float,
                     help="apparent width of the real target, m (range = f * width / box width)")
+    ap.add_argument("--exposure-us", type=int,
+                    help="libcamera only: fixed exposure time in microseconds (turns auto exposure off); short = less "
+                         "motion blur on a fast target, needs --gain (dark image otherwise)")
+    ap.add_argument("--gain", type=float, help="libcamera only: analogue gain used with --exposure-us (e.g. 4.0)")
     ap.add_argument("--cpu", action="store_true", help="CPU-only board: no CUDA / TensorRT")
     ap.add_argument("--det-fps", type=float,
                     help="images per second the detector really processes on this board (detector_frames.csv); "
@@ -110,6 +114,12 @@ def main():
     cam = {"source": a.source, "width": a.width, "height": a.height, "fps": a.fps, "fourcc": a.fourcc,
            "flip": a.flip}
 
+    if a.exposure_us is not None or a.gain is not None:
+        if a.source != "libcamera":
+            sys.exit("--exposure-us / --gain only work with --source libcamera")
+        if a.exposure_us is None or a.gain is None:
+            sys.exit("--exposure-us and --gain go together (manual exposure needs both)")
+        cam["libcamera_controls"] = f"ae-enable=false exposure-time={a.exposure_us} analogue-gain={a.gain}"
     if a.capture:
         cw, ch = (int(v) for v in a.capture.lower().split("x"))
         cam.update({"capture_width": cw, "capture_height": ch})

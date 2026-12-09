@@ -11,21 +11,75 @@ offboard buyruq beradi.
                ──────────────────────────► /px4_1/fmu/out/* ─┘ (odometriya, holat)
 ```
 
-## 0. Avval bilib qo'ying
+## 0. Tavsiya etilgan yo'l: Raspberry Pi OS + Docker
+
+Pi 5 uchun Raspberry Pi OS (Bookworm, **64-bit**) host sifatida olinadi: yadro, CSI drayverlari (RP1, PiSP) va
+kamera shu yerda tayyor keladi. ROS 2 Humble, ONNX Runtime va loyiha **Docker konteynerida** (Ubuntu 22.04) ishlaydi.
+Ubuntu'ning libcamera'si Pi 5 ISP sini bilmagani uchun, konteyner image'iga Raspberry Pi'ning libcamera fork'i
+(`libpisp` + `libcamera` + GStreamer `libcamerasrc`) manbadan build qilinadi (`docker/Dockerfile`, `LIBCAMERA_RPI=1`).
+Pi'da build ~30-60 min oladi (bir marta; keyin keshlanadi).
 
 | Masala | Holat |
 | :--- | :--- |
-| **Ubuntu 22.04 va Pi 5** | Ubuntu 22.04 Pi 5 ni rasmiy qo'llab-quvvatlamaydi (Pi 5 uchun rasmiy image 23.10 dan boshlanadi). ROS 2 Humble esa 22.04 ni talab qiladi. Agar sizda 22.04 Pi 5 da ishlab turgan bo'lsa, davom eting. Aks holda: Ubuntu 24.04 + ROS 2 Jazzy (kodni Jazzy'da build qilib ko'rish kerak) yoki Raspberry Pi OS + Docker'da Humble. |
-| **CSI kamera (Camera Module 3 va h.k.)** | Pi 5 dagi CSI kamera uchun Raspberry Pi'ning `libcamera` fork'i kerak. Ubuntu'ning o'z `libcamera` paketi Pi 5 ni bilmaydi, uni manbadan build qilish kerak: [raspberrypi/libcamera](https://github.com/raspberrypi/libcamera). Tekshiruv: `cam --list` va `gst-inspect-1.0 libcamerasrc`. |
-| **USB kamera** | Eng oson yo'l: V4L2 orqali hech narsa o'rnatmasdan ishlaydi (`v4l2-ctl --list-devices`). |
 | **Tezlik** | `aerial_s_v1` (YOLO26s, 640) CPU'da og'ir. x86 noutbuk CPU'sida (4 thread) bitta kadr ~100 ms oldi. Pi 5 da bundan bir necha marta sekinroq bo'lishi kutiladi, ya'ni bir necha fps. Bu quvish uchun yetarli emas. 3-bo'limdagi o'lchovni Pi'da bajaring, keyin kichik model (YOLO26n) yoki INT8 kvantlash haqida qaror qiling. |
+| **USB kamera** | Konteynersiz ham, konteynerda ham V4L2 orqali ishlaydi (`v4l2-ctl --list-devices`). Pi'da `compose.pi.yaml` konteynerni privileged qiladi, shuning uchun `CAMERA_DEV` kerak emas: `source: /dev/video0`. |
+| **Ubuntu 22.04'ni to'g'ridan-to'g'ri Pi 5 ga o'rnatish** | Qo'llab-quvvatlanmaydi (Pi 5 uchun rasmiy image 23.10 dan). Ishlatmang; kerak bo'lsa 24.04 + Jazzy alohida ish. |
 
-## 1. O'rnatish (Pi'da)
+### 0.1. Hostni tayyorlash (Raspberry Pi OS, bir marta)
+
+```bash
+sudo apt update && sudo apt full-upgrade -y        # Pi 5 yadrosi va libcamera yangi bo'lsin
+sudo reboot
+# Docker Engine + Compose plugin: https://docs.docker.com/engine/install/debian/  (Compose >= 2.24.4 kerak)
+sudo usermod -aG docker "$USER"                    # keyin qayta kiring
+```
+
+**Kamerani avval hostda tekshiring** (konteynerdan oldin; shu ishlamasa konteynerda ham ishlamaydi):
+```bash
+rpicam-hello --list-cameras                        # IMX477 ko'rinishi kerak
+rpicam-still -o /tmp/test.jpg --nopreview
+```
+Ro'yxat bo'sh bo'lsa: `/boot/firmware/config.txt` da `camera_auto_detect=1` (default) tekshiring. Aniqlanmasa
+`dtoverlay=imx477` qo'shing (Pi 5 da ikkinchi CSI port uchun `dtoverlay=imx477,cam0`) va qayta yuklang
+(`sudo reboot`). Kabel Pi 5 uchun 22-pin "mini" FFC bo'lishi kerak.
+
+UART (Pixhawk) uchun `config.txt` ga `dtparam=uart0=on`, so'ng `sudo reboot`; konsol serial'ni o'chiring
+(`sudo raspi-config` → Interface Options → Serial Port: login shell **No**, serial hardware **Yes**).
+
+### 0.2. Image build va ishga tushirish
+
+```bash
+git clone --recursive <repo> ~/ros2_ws/src
+cd ~/ros2_ws/src
+mkdir -p ~/.config && touch ~/.config/uav_telegram.env   # bo'lmasa Docker shu nomda papka yaratib qo'yadi
+docker/dev.sh build        # aarch64 da compose.pi.yaml o'zi ulanadi: libcamera fork image ichida build bo'ladi
+docker/dev.sh up
+docker/dev.sh camera       # konteyner ichida: cam --list va libcamerasrc (exposure-time, analogue-gain bor bo'lishi kerak)
+docker/dev.sh shell        # keyingi barcha buyruqlar shu shell ichida
+```
+`docker/dev.sh camera` kamerani ko'rsatmasa: hostdagi `rpicam-hello --list-cameras` ni qayta tekshiring, keyin
+`ls -l /dev/media* /dev/dma_heap` konteyner ichida ko'rinishini va `/run/udev` ulanganini (`compose.pi.yaml`).
+
+### 0.3. Konteyner ichida (1-bo'limdagi qadamlarning o'rniga)
+
+`setup_env.sh` va ONNX Runtime image'da tayyor; qolgani konteyner shell'ida:
+
+```bash
+cd ~/ros2_ws
+MAKEFLAGS=-j2 colcon build --symlink-install --parallel-workers 2
+source install/setup.bash
+```
+Shundan keyin 2-5 bo'limlar shu konteyner ichida bajariladi. `MicroXRCEAgent` ham konteynerda
+(`/dev/ttyAMA0` ga `dialout` guruhi orqali ruxsat bor).
+
+## 1. O'rnatish (Docker'siz, faqat Ubuntu 22.04 ishlayotgan Pi'da)
 
 ```bash
 git clone --recursive <repo> ~/ros2_ws/src
 cd ~/ros2_ws/src
 scripts/setup_env.sh            # aarch64 ni o'zi aniqlaydi: ONNX Runtime aarch64 (CPU), kamera vositalari
+# CSI kamera uchun libcamera fork'ini o'zingiz build qiling (docker/Dockerfile dagi libcamera-build-1 bosqichi:
+# libpisp + libcamera, -Dpipelines=rpi/pisp -Dgstreamer=enabled); apt'dagi libcamera Pi 5 da ishlamaydi.
 
 cd ~/ros2_ws
 source /opt/ros/humble/setup.bash
@@ -81,6 +135,10 @@ colcon build --packages-select uav_bringup        # --symlink-install bo'lsa sha
   bog'liq chegaralar (`lost_max_misses`, `search_max_misses`, `sot_max_frames`) 60 fps uchun sozlangan; ular
   shu fps'ga masshtablanadi. `stale_timeout_s` ham uzaytiriladi: aks holda bitta sekin inference "kamera yo'q"
   deb hisoblanadi. Avval taxminiy qiymat bering, o'lchagandan keyin profilni qayta yarating.
+- `--exposure-us 3000 --gain 6.0` (faqat `--source libcamera`): avto-ekspozitsiya o'chadi, ekspozitsiya qattiq 3 ms.
+  Tez nishonda motion blur kamayadi, lekin kadr qorong'ilashadi: gain bilan bog'liq qiymatni yorug'likka qarab
+  tanlang (profilga `libcamera_controls: "ae-enable=false exposure-time=3000 analogue-gain=6.0"` yoziladi).
+  Property nomlari libcamera versiyasiga bog'liq: `gst-inspect-1.0 libcamerasrc`.
 - `--cpu`: CUDA/TensorRT o'chiriladi, `relock_confirm_frames` 2 ga tushiriladi (kam fps).
 - Tayyor misol: `uav_bringup/config/profiles/pi5_cam3.yaml` (Camera Module 3, 1280x720, HFOV 66°, 35°).
   Kamerangiz boshqacha bo'lsa, o'zingiznikini yarating.

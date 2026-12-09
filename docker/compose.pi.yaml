@@ -1,0 +1,25 @@
+# Raspberry Pi 5 + Raspberry Pi OS (64-bit) host with a CSI camera. Layered on compose.yaml:
+#   docker compose -f compose.yaml -f compose.pi.yaml ...
+# docker/dev.sh does this by itself on an aarch64 host (or with UAV_PI=1). See docs/RASPBERRY_PI.md.
+#
+# Needs Docker Compose >= 2.24.4 (the !reset tag).
+services:
+  dev:
+    build:
+      args:
+        BASE_IMAGE: ubuntu:22.04
+        ORT_GPU: "0"            # no CUDA ONNX Runtime for aarch64
+        LIBCAMERA_RPI: "1"      # Raspberry Pi libcamera fork + libcamerasrc built into the image
+    # libcamera needs the CSI camera's media/video/v4l-subdev nodes (their numbers change from boot to boot on
+    # the Pi 5), /dev/dma_heap, and the UART to the Pixhawk (/dev/ttyAMA0). Privileged is the robust way to get
+    # all of them; the container runs only this project's nodes. To narrow it later, list the nodes under
+    # `devices:` and add `device_cgroup_rules` instead.
+    privileged: true
+    # The USB webcam mapping and the NVIDIA reservation of compose.yaml do not exist on the Pi
+    devices: !reset []
+    deploy: !reset null
+    group_add:
+      - dialout                 # /dev/ttyAMA0 (video is already added by compose.yaml)
+    volumes:
+      # libcamera enumerates cameras through udev's database
+      - /run/udev:/run/udev:ro

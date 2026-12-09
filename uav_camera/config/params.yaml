@@ -10,3 +10,7 @@ uav_camera:
     topic: /camera/image
     frame_id: camera
     flip: -2              # -2 none; -1 rotate 180 (camera mounted upside down); 0 vertical; 1 horizontal
+    # source libcamera only: libcamerasrc control properties, "name=value" separated by spaces.
+    # Fixed short exposure (less motion blur on a fast target): "ae-enable=false exposure-time=3000 analogue-gain=6.0"
+    # (exposure-time in microseconds). Names: gst-inspect-1.0 libcamerasrc. Empty = camera auto exposure.
+    libcamera_controls: ""

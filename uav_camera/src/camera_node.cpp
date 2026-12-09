@@ -10,6 +10,7 @@
 // Frames are grabbed in their own thread and published as soon as they arrive. header.stamp is the
 // grab time, so the detector's image_latency_s only has to cover the sensor exposure + driver delay.
 #include <atomic>
+#include <cctype>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -60,6 +61,15 @@ public:
         calib_cx_ = declare_parameter("lens_cx", 0.0);
         calib_cy_ = declare_parameter("lens_cy", 0.0);
         calib_k_  = declare_parameter("lens_k", std::vector<double>{0.0, 0.0, 0.0, 0.0});
+        // source "libcamera" only: libcamerasrc control properties, space separated "name=value" pairs, e.g.
+        // "ae-enable=false exposure-time=3000 analogue-gain=6.0" (fixed short exposure against motion blur).
+        // Names are the libcamera controls in kebab case; list them with `gst-inspect-1.0 libcamerasrc`.
+        controls_  = declare_parameter("libcamera_controls", std::string(""));
+        if (!controls_ok(controls_)) {
+            RCLCPP_ERROR(get_logger(), "libcamera_controls '%s' ignored: only 'name=value' pairs of letters, digits, "
+                         "'-', '.', '_' separated by spaces are accepted", controls_.c_str());
+            controls_.clear();
+        }
 
         // Best effort, depth 1: the detector only wants the newest frame (same QoS as its subscription)
         pub_ = create_publisher<sensor_msgs::msg::Image>(topic_, rclcpp::QoS(rclcpp::KeepLast(1)).best_effort());
@@ -98,11 +108,27 @@ private:
         return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
     }
 
+    // The controls string is pasted into a GStreamer pipeline: accept nothing but "name=value" tokens
+    static bool controls_ok(const std::string& s)
+    {
+        std::istringstream in(s);
+        std::string tok;
+        while (in >> tok) {
+            const size_t eq = tok.find('=');
+            if (eq == std::string::npos || eq == 0 || eq + 1 == tok.size()) return false;
+            for (const char c : tok)
+                if (!(std::isalnum(static_cast<unsigned char>(c)) || c == '=' || c == '-' || c == '.' || c == '_'))
+                    return false;
+            if (tok.find('=', eq + 1) != std::string::npos) return false;
+        }
+        return true;
+    }
+
     std::string pipeline() const
     {
         if (source_ == "libcamera") {
             std::ostringstream p;
-            p << "libcamerasrc ! video/x-raw,width=" << cap_w_ << ",height=" << cap_h_
+            p << "libcamerasrc " << controls_ << " ! video/x-raw,width=" << cap_w_ << ",height=" << cap_h_
               << ",framerate=" << fps_ << "/1 ! videoconvert ! video/x-raw,format=BGR"
               << " ! appsink drop=true max-buffers=1 sync=false";
             return p.str();
@@ -290,7 +316,7 @@ private:
     cv::Size map_src_;
     std::chrono::duration<double> file_period_{1.0 / 30.0};
     std::chrono::steady_clock::time_point next_frame_;
-    std::string source_, fourcc_, topic_, frame_id_;
+    std::string source_, fourcc_, topic_, frame_id_, controls_;
     int width_, height_, fps_, flip_;
     double reopen_s_;
     cv::VideoCapture cap_;
